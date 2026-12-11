@@ -1349,32 +1349,6 @@ def update_token():
     ok = init_index(state["index"])
     return jsonify({"ok": ok})
 
-@app.route("/simulate")
-def simulate_tick():
-    import random
-    with lock:
-        if not state["ce_ltp"]:
-            state["spot"], state["atm"], state["selected_strike"] = 25925.0, 25900, 25900
-            state["ce_ltp"], state["pe_ltp"] = 158.0, 112.0
-            state["ce_poc"], state["pe_poc"], state["str_tloc"] = 156.0, 115.0, 265.0
-        step = random.choice([-2.5, -1.0, 1.5, 3.0, 4.5])
-        state["spot"] = round(state["spot"] + step * 5, 2)
-        state["ce_ltp"] = round(max(10.0, state["ce_ltp"] + step), 2)
-        state["pe_ltp"] = round(max(10.0, state["pe_ltp"] - step * 0.8), 2)
-        state["ce_2m_dom"]["155.00"] = state["ce_2m_dom"].get("155.00", 0) + random.randint(1500, 5000)
-        state["ce_5m_dom"]["155.00"] = state["ce_5m_dom"].get("155.00", 0) + random.randint(2500, 8000)
-        state["ce_15m_dom"]["155.00"] = state["ce_15m_dom"].get("155.00", 0) + random.randint(4000, 12000)
-        state["power_rows"] = [
-            {"tag": "-2", "strike": 25800, "ce_ltp": 230.0, "pe_ltp": 72.0, "ce_oi": 150000, "pe_oi": 80000, "ce_pwr": 68, "pe_pwr": 32, "winner": "CALL"},
-            {"tag": "-1", "strike": 25850, "ce_ltp": 192.0, "pe_ltp": 91.0, "ce_oi": 180000, "pe_oi": 95000, "ce_pwr": 65, "pe_pwr": 35, "winner": "CALL"},
-            {"tag": "ATM", "strike": 25900, "ce_ltp": state["ce_ltp"], "pe_ltp": state["pe_ltp"], "ce_oi": 240000, "pe_oi": 140000, "ce_pwr": 64, "pe_pwr": 36, "winner": "CALL"},
-            {"tag": "+1", "strike": 25950, "ce_ltp": 124.0, "pe_ltp": 145.0, "ce_oi": 190000, "pe_oi": 160000, "ce_pwr": 55, "pe_pwr": 45, "winner": "CALL"},
-            {"tag": "+2", "strike": 26000, "ce_ltp": 95.0, "pe_ltp": 178.0, "ce_oi": 140000, "pe_oi": 170000, "ce_pwr": 46, "pe_pwr": 54, "winner": "PUT"},
-        ]
-        state["last_update"] = datetime.now(IST).strftime("%H:%M:%S IST (SIM)")
-    return jsonify({"ok": True})
-
-
 if __name__ == "__main__":
     init_index("NIFTY")
     threading.Thread(target=poll_worker, daemon=True).start()
