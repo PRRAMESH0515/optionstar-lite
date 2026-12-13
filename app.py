@@ -464,6 +464,8 @@ HTML_PAGE = """
     body.light .tf-dot.active { border-color:#1f2328; box-shadow:0 0 6px rgba(0,0,0,0.4); }
     body.light select, body.light input[type=text],input[type=date], body.light input[type=password] { background:#f6f8fa; color:#1f2328; border-color:#d0d7de; }
     body.light canvas { background:#ffffff !important; border-color:#d0d7de !important; }
+   
+
   </style>
 </head>
 <body>
@@ -498,6 +500,7 @@ HTML_PAGE = """
         <option value="light">White Theme</option>
       </select>
       <input type="date" id="dateSel" onchange="changeParams()" title="Pick past trading date to study (Clear for Live)">
+       <button onclick="goLiveMode()" style="background:#1f6feb; border-color:#388bfd; padding:5px 8px;">⚡ LIVE</button>
       <span id="updTime" class="badge" style="background:#1f6feb;">--:--:--</span>
     </div>
   </div>
@@ -611,6 +614,9 @@ HTML_PAGE = """
         <option value="line">Line Chart</option>
       </select>
       <button onclick="resetZoom()" style="padding:3px 8px; font-size:11px; background:#30363d; border-color:#484f58;">Full Day (100%)</button>
+      <button onclick="setQuickZoom(30)" style="padding:3px 8px; font-size:11px; background:#30363d; border-color:#484f58;">Last 30m</button>
+      <button onclick="setQuickZoom(60)" style="padding:3px 8px; font-size:11px; background:#30363d; border-color:#484f58;">Last 1h</button>
+
       <span id="hoverTip" style="margin-left:auto; font-weight:600; font-size:12px;">Hover chart for Time &amp; LTP</span>
     </div>
 
@@ -694,6 +700,21 @@ HTML_PAGE = """
       document.getElementById('zoomSlider').value = 100;
       document.getElementById('panSlider').value = 100;
       drawAllPanes(lastChartData);
+    }
+    function goLiveMode() {
+       const ds = document.getElementById('dateSel');
+       if (ds) ds.value = '';
+       changeParams();
+    }
+
+    function setQuickZoom(mins) {
+       if (!lastChartData || !lastChartData.times || lastChartData.times.length < 5) return;
+       const total = lastChartData.times.length;
+       zoomEnd = total - 1;
+       zoomStart = Math.max(0, total - mins);
+       document.getElementById('zoomSlider').value = Math.max(15, Math.round((mins / total) * 100));
+       document.getElementById('panSlider').value = 100;
+       drawAllPanes(lastChartData);
     }
 
     function onSliderChange() {
@@ -884,47 +905,48 @@ HTML_PAGE = """
         strokeSeries(p1.ctx, chart.ce, s, end, i => xAt(i, plotW1), yP, '#00c896', 2.4, null);
         strokeSeries(p1.ctx, chart.pe, s, end, i => xAt(i, plotW1), yP, '#f85149', 2.4, null);
       }
+      let usedTagY = new Array();
       function drawLevelTag(val, color, label, xShift) {
         if (val < minP || val > maxP) return;
-        const y = yP(val);
-        const boxW = 112;
+        const yLine = yP(val);
+        let yBox = yLine;
+        while (usedTagY.some(prevY => Math.abs(prevY - yBox) < 18)) {
+          yBox -= 18;
+        }
+        usedTagY.push(yBox);
+
+        const boxW = 114;
         const boxX = p1.W - padR - boxW - (xShift || 0);
         p1.ctx.save();
-        p1.ctx.strokeStyle = color; p1.ctx.lineWidth = 1.5; p1.ctx.setLineDash([6, 4]);
-        p1.ctx.beginPath(); p1.ctx.moveTo(padL, y); p1.ctx.lineTo(p1.W - padR, y); p1.ctx.stroke();
-        p1.ctx.fillStyle = color; p1.ctx.fillRect(boxX, y - 9, boxW, 16);
+        p1.ctx.strokeStyle = color; p1.ctx.lineWidth = 1.4; p1.ctx.setLineDash([5, 4]);
+        p1.ctx.beginPath(); p1.ctx.moveTo(padL, yLine); p1.ctx.lineTo(p1.W - padR, yLine); p1.ctx.stroke();
+        p1.ctx.fillStyle = color; p1.ctx.fillRect(boxX, yBox - 9, boxW, 16);
         p1.ctx.fillStyle = '#0d1117'; p1.ctx.font = 'bold 10px system-ui';
-        p1.ctx.fillText(label + ' ₹' + val.toFixed(1), boxX + 4, y + 3);
+        p1.ctx.fillText(label + ' ₹' + val.toFixed(1), boxX + 4, yBox + 3);
         p1.ctx.restore();
       }
-      drawLevelTag(ceSl, '#ff9f1c', '🛑 CE SL', 0);
-      drawLevelTag(peSl, '#c77dff', '🛑 PE SL', 116);
+
       if (ceLast >= peLast) {
-        drawLevelTag(ceT1, '#00c896', '🎯 CE T1', 116);
+        drawLevelTag(ceSl, '#ff9f1c', '🛑 CE SL', 0);
+        drawLevelTag(ceT1, '#00c896', '🎯 CE T1', 118);
         drawLevelTag(ceT2, '#38bdf8', '🎯 CE T2', 0);
       } else {
-        drawLevelTag(peT1, '#00c896', '🎯 PE T1', 116);
+        drawLevelTag(peSl, '#c77dff', '🛑 PE SL', 0);
+        drawLevelTag(peT1, '#00c896', '🎯 PE T1', 118);
         drawLevelTag(peT2, '#38bdf8', '🎯 PE T2', 0);
       }
-      // Visual DOM MAX Buy (Green Wall) & MAX Sell (Red Wall) Lines on Price Chart
+
       if (lastPayload) {
         const tfSelVal = document.getElementById('tfSel') ? document.getElementById('tfSel').value : '15m';
         const actLegChart = ceLast >= peLast ? 'ce' : 'pe';
-        const domKey = actLegChart + '_' + tfSelVal + '_dom';
-        const actDomChart = lastPayload[domKey] || {};
+        const actDomChart = lastPayload[actLegChart + '_' + tfSelVal + '_dom'] || {};
         const domArr = Object.entries(actDomChart).map(([px, v]) => [parseFloat(px), v]).sort((a, b) => b[1] - a[1]);
-        
         if (domArr.length) {
-          const domBuyWall  = domArr[0][0];
-          const domSellWall = domArr[domArr.length - 1][0];
-          if (domArr[0][1] > 0) {
-            drawLevelTag(domBuyWall, '#00c896', '🧱 BUY WALL', 232);
-          }
-          if (domArr[domArr.length - 1][1] < 0) {
-            drawLevelTag(domSellWall, '#f85149', '🧱 SELL WALL', 232);
-          }
+          if (domArr[0][1] > 0) drawLevelTag(domArr[0][0], '#00c896', '🧱 BUY WALL', 236);
+          if (domArr[domArr.length - 1][1] < 0) drawLevelTag(domArr[domArr.length - 1][0], '#f85149', '🧱 SELL WALL', 236);
         }
       }
+
 
       if (hoverIdx !== null && hoverIdx >= s && hoverIdx <= end) {
         const hx = xAt(hoverIdx, plotW1);
