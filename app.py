@@ -140,8 +140,13 @@ def seed_selected_strike(cfg, pair, now_ist):
     else:
         today_str = now_ist.strftime("%Y-%m-%d")
         f_dt, t_dt = f"{today_str} 09:15:00", now_ist.strftime("%Y-%m-%d %H:%M:%S")
-    ce_d = api.intraday_minute_data(str(pair["ce_id"]), cfg["seg"], "OPTIDX", f_dt, t_dt).get("data", {})
-    pe_d = api.intraday_minute_data(str(pair["pe_id"]), cfg["seg"], "OPTIDX", f_dt, t_dt).get("data", {})
+   # ce_d = api.intraday_minute_data(str(pair["ce_id"]), cfg["seg"], "OPTIDX", f_dt, t_dt).get("data", {})
+   # pe_d = api.intraday_minute_data(str(pair["pe_id"]), cfg["seg"], "OPTIDX", f_dt, t_dt).get("data", {})
+
+    ce_r = api.intraday_minute_data(str(pair["ce_id"]), cfg["seg"], "OPTIDX", f_dt, t_dt)
+    pe_r = api.intraday_minute_data(str(pair["pe_id"]), cfg["seg"], "OPTIDX", f_dt, t_dt)
+    ce_d = ce_r.get("data", {}) if isinstance(ce_r, dict) else {}
+    pe_d = pe_r.get("data", {}) if isinstance(pe_r, dict) else {}
 
     n = min(len(ce_d.get("close", [])), len(pe_d.get("close", [])))
     times, ce_o, ce_h, ce_l, ce_c, pe_o, pe_h, pe_l, pe_c, ce_v, pe_v, signals = [], [], [], [], [], [], [], [], [], [], [], []
@@ -215,8 +220,14 @@ def seed_selected_strike(cfg, pair, now_ist):
                 pk = state["strike_map"].get(str(st_k))
                 if not pk:
                     continue
-                c_sub = api.intraday_minute_data(str(pk["ce_id"]), cfg["seg"], "OPTIDX", f_dt, t_dt).get("data", {})
-                p_sub = api.intraday_minute_data(str(pk["pe_id"]), cfg["seg"], "OPTIDX", f_dt, t_dt).get("data", {})
+                #c_sub = api.intraday_minute_data(str(pk["ce_id"]), cfg["seg"], "OPTIDX", f_dt, t_dt).get("data", {})
+                #p_sub = api.intraday_minute_data(str(pk["pe_id"]), cfg["seg"], "OPTIDX", f_dt, t_dt).get("data", {})
+                time.sleep(0.25)
+                c_r = api.intraday_minute_data(str(pk["ce_id"]), cfg["seg"], "OPTIDX", f_dt, t_dt)
+                p_r = api.intraday_minute_data(str(pk["pe_id"]), cfg["seg"], "OPTIDX", f_dt, t_dt)
+                c_sub = c_r.get("data", {}) if isinstance(c_r, dict) else {}
+                p_sub = p_r.get("data", {}) if isinstance(p_r, dict) else {}
+                
                 if c_sub.get("close") and p_sub.get("close"):
                     cl_v, pl_v = float(c_sub["close"][-1]), float(p_sub["close"][-1])
                     cv_sum, pv_sum = sum(c_sub.get("volume", [1])), sum(p_sub.get("volume", [1]))
