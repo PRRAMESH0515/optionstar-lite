@@ -24,6 +24,7 @@ dhan_client = {"api": dhanhq(DhanContext(CLIENT_ID, ACCESS_TOKEN))}
 
 state = {
     "index": "NIFTY",
+    "study_date": "",
     "spot": 0.0,
     "atm": 0,
     "selected_strike": 0,
@@ -122,8 +123,12 @@ def init_index(index_name="NIFTY", custom_strike=None):
         return False
 def seed_selected_strike(cfg, pair, now_ist):
     api = dhan_client["api"]
-    today_str = now_ist.strftime("%Y-%m-%d")
-    f_dt, t_dt = f"{today_str} 09:15:00", now_ist.strftime("%Y-%m-%d %H:%M:%S")
+    study_dt = state.get("study_date", "").strip()
+    if study_dt:
+        f_dt, t_dt = f"{study_dt} 09:15:00", f"{study_dt} 15:30:00"
+    else:
+        today_str = now_ist.strftime("%Y-%m-%d")
+        f_dt, t_dt = f"{today_str} 09:15:00", now_ist.strftime("%Y-%m-%d %H:%M:%S")
     ce_d = api.intraday_minute_data(str(pair["ce_id"]), cfg["seg"], "OPTIDX", f_dt, t_dt).get("data", {})
     pe_d = api.intraday_minute_data(str(pair["pe_id"]), cfg["seg"], "OPTIDX", f_dt, t_dt).get("data", {})
 
@@ -193,6 +198,7 @@ def poll_worker():
                 atm = state["atm"]
                 sel = str(state["selected_strike"])
                 s_map = dict(state["strike_map"])
+                if state.get("study_date"): time.sleep(2.0); continue
 
             if sel not in s_map:
                 init_index(idx)
@@ -360,7 +366,7 @@ HTML_PAGE = """
     th, td { padding:4px 4px; border-bottom:1px solid #21262d; text-align:center; }
     th { color:#8b949e; }
     .atm-row { background:#1c2433; font-weight:700; }
-    select, input[type=text], input[type=password], button { background:#21262d; color:#fff; border:1px solid #30363d; padding:5px 9px; border-radius:6px; font-size:12px; }
+    select, input[type=text], input[type=date],input[type=password], button { background:#21262d; color:#fff; border:1px solid #30363d; padding:5px 9px; border-radius:6px; font-size:12px; }
     button { background:#238636; border-color:#2ea043; font-weight:700; cursor:pointer; }
     .legend-bar { display:flex; flex-wrap:wrap; gap:12px; font-size:12px; margin-bottom:6px; align-items:center; }
     .slider-bar { display:flex; flex-wrap:wrap; gap:12px; align-items:center; background:#161b22; border:1px solid #30363d; border-radius:6px; padding:7px 12px; margin-top:8px; font-size:12px; }
@@ -379,7 +385,7 @@ HTML_PAGE = """
     body.light th, body.light td { border-color:#d0d7de; }
     body.light .atm-row { background:#ddf4ff; }
     body.light .tf-dot.active { border-color:#1f2328; box-shadow:0 0 6px rgba(0,0,0,0.4); }
-    body.light select, body.light input[type=text], body.light input[type=password] { background:#f6f8fa; color:#1f2328; border-color:#d0d7de; }
+    body.light select, body.light input[type=text],input[type=date], body.light input[type=password] { background:#f6f8fa; color:#1f2328; border-color:#d0d7de; }
     body.light canvas { background:#ffffff !important; border-color:#d0d7de !important; }
   </style>
 </head>
@@ -410,10 +416,11 @@ HTML_PAGE = """
         <option value="60m">60-MIN DOM</option>
         <option value="day">FULL DAY DOM</option>
       </select>
-      <select id="themeSel" onchange="toggleTheme()">
+      <select id="themeSel" onchange="toggleTheme()"> 
         <option value="dark">Black Theme</option>
         <option value="light">White Theme</option>
       </select>
+      <input type="date" id="dateSel" onchange="changeParams()" title="Pick past trading date to study (Clear for Live)">
       <span id="updTime" class="badge" style="background:#1f6feb;">--:--:--</span>
     </div>
   </div>
@@ -1053,9 +1060,10 @@ HTML_PAGE = """
     async function changeParams() {
       let idx = document.getElementById('idxSel').value;
       let st  = document.getElementById('strikeSel').value;
+      let dt  = document.getElementById('dateSel') ? document.getElementById('dateSel').value : '';
       resetZoom();
       clearPwrHist();
-      await fetch('/switch?index=' + idx + '&strike=' + st);
+      await fetch('/switch?index=' + idx + '&strike=' + st + '&date=' + dt);
       refresh();
     }
 
@@ -1347,14 +1355,18 @@ def get_data():
     with lock:
         return jsonify(state)
 
+   
 @app.route("/switch")
 def switch():
-    idx = request.args.get("index", "NIFTY").upper()
-    st  = request.args.get("strike", "")
-    if idx in INDEX_CFG:
-        custom_st = int(st) if (st.isdigit() and idx == state["index"]) else None
-        init_index(idx, custom_strike=custom_st)
-    return jsonify({"ok": True})
+     idx = request.args.get("index", "NIFTY").upper()
+     st  = request.args.get("strike", "")
+     dt  = request.args.get("date", "").strip()
+     if idx in INDEX_CFG:
+        with lock:
+            state["study_date"] = dt
+     custom_st = int(st) if (st.isdigit() and idx == state["index"]) else None
+     init_index(idx, custom_strike=custom_st)
+     return jsonify({"ok": True})
 
 @app.route("/update_token", methods=["POST"])
 def update_token():
