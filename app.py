@@ -189,6 +189,32 @@ def seed_selected_strike(cfg, pair, now_ist):
             "pe_o": pe_o, "pe_h": pe_h, "pe_l": pe_l, "pe": pe_c,
             "ce_vwap": ce_v, "pe_vwap": pe_v, "signals": signals
         }
+                # Populate 5-Strike MSV Power & Last 5 Mins for Historical Study Mode
+        if state.get("study_date"):
+            center_st = state["selected_strike"]
+            hist_rows = []
+            for k in range(-2, 3):
+                st_k = center_st + k * cfg["step"]
+                pk = state["strike_map"].get(str(st_k))
+                if not pk:
+                    continue
+                c_sub = api.intraday_minute_data(str(pk["ce_id"]), cfg["seg"], "OPTIDX", f_dt, t_dt).get("data", {})
+                p_sub = api.intraday_minute_data(str(pk["pe_id"]), cfg["seg"], "OPTIDX", f_dt, t_dt).get("data", {})
+                if c_sub.get("close") and p_sub.get("close"):
+                    cl_v, pl_v = float(c_sub["close"][-1]), float(p_sub["close"][-1])
+                    cv_sum, pv_sum = sum(c_sub.get("volume", [1])), sum(p_sub.get("volume", [1]))
+                    c_p = int(round((cv_sum / max(cv_sum + pv_sum, 1)) * 100))
+                    hist_rows.append({
+                        "tag": "ATM" if st_k == state["atm"] else ("SEL" if k == 0 else f"{k:+d}"),
+                        "strike": st_k, "ce_ltp": cl_v, "pe_ltp": pl_v,
+                        "ce_oi": int(cv_sum), "pe_oi": int(pv_sum),
+                        "ce_pwr": c_p, "pe_pwr": 100 - c_p,
+                        "winner": "CALL" if c_p >= (100 - c_p) else "PUT"
+                    })
+            state["power_rows"] = hist_rows
+            if times:
+                state["last_update"] = f"{times[-1]}:00 IST (STUDY)"
+
 def poll_worker():
     while True:
         try:
