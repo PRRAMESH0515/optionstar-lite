@@ -180,14 +180,16 @@ def seed_selected_strike(cfg, pair, now_ist):
        # pe_vol_prof[p_bin]  = pe_vol_prof.get(p_bin, 0)  + pv
       #  str_vol_prof[s_bin] = str_vol_prof.get(s_bin, 0) + (cv + pv)
         
-        for px_pt, w_vol in [(cl, cv * 0.25), (cc, cv * 0.50), (ch, cv * 0.25)]:
-            b_k = float(round(px_pt))
-            ce_vol_prof[b_k] = ce_vol_prof.get(b_k, 0) + w_vol
-        for px_pt, w_vol in [(pl, pv * 0.25), (pc, pv * 0.50), (ph, pv * 0.25)]:
-            b_k = float(round(px_pt))
-            pe_vol_prof[b_k] = pe_vol_prof.get(b_k, 0) + w_vol
+        # Post-opening (after 09:45 AM) Turnover-Weighted Volume Profile in ₹1.00 bins
+        if i >= 30 or n <= 45:
+            for px_pt, w_vol in [(cl, cv * 0.25), (cc, cv * 0.50), (ch, cv * 0.25)]:
+                b_k = float(round(px_pt))
+                ce_vol_prof[b_k] = ce_vol_prof.get(b_k, 0) + (w_vol * px_pt)
+            for px_pt, w_vol in [(pl, pv * 0.25), (pc, pv * 0.50), (ph, pv * 0.25)]:
+                b_k = float(round(px_pt))
+                pe_vol_prof[b_k] = pe_vol_prof.get(b_k, 0) + (w_vol * px_pt)
         s_bin = float(round(cc + pc))
-        str_vol_prof[s_bin] = str_vol_prof.get(s_bin, 0) + (cv + pv)
+        str_vol_prof[s_bin] = str_vol_prof.get(s_bin, 0) + ((cv + pv) * (cc + pc))
 
 
         if cc > pc + 10.0 and cc > cvw and pc < pvw and active_dir != 1:
