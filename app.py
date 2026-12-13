@@ -822,6 +822,25 @@ HTML_PAGE = """
         drawLevelTag(peT1, '#00c896', '🎯 PE T1', 116);
         drawLevelTag(peT2, '#38bdf8', '🎯 PE T2', 0);
       }
+      // Visual DOM MAX Buy (Green Wall) & MAX Sell (Red Wall) Lines on Price Chart
+      if (lastPayload) {
+        const tfSelVal = document.getElementById('tfSel') ? document.getElementById('tfSel').value : '15m';
+        const actLegChart = ceLast >= peLast ? 'ce' : 'pe';
+        const domKey = actLegChart + '_' + tfSelVal + '_dom';
+        const actDomChart = lastPayload[domKey] || {};
+        const domArr = Object.entries(actDomChart).map(([px, v]) => [parseFloat(px), v]).sort((a, b) => b[1] - a[1]);
+        
+        if (domArr.length) {
+          const domBuyWall  = domArr[0][0];
+          const domSellWall = domArr[domArr.length - 1][0];
+          if (domArr[0][1] > 0) {
+            drawLevelTag(domBuyWall, '#00c896', '🧱 BUY WALL', 232);
+          }
+          if (domArr[domArr.length - 1][1] < 0) {
+            drawLevelTag(domSellWall, '#f85149', '🧱 SELL WALL', 232);
+          }
+        }
+      }
 
       if (hoverIdx !== null && hoverIdx >= s && hoverIdx <= end) {
         const hx = xAt(hoverIdx, plotW1);
