@@ -55,13 +55,18 @@ def init_index(index_name="NIFTY", custom_strike=None):
     try:
         api = dhan_client["api"]
         cfg = INDEX_CFG[index_name]
+       
         if scrip_cache["df"] is None:
            df = api.fetch_security_list("compact")
+           if not isinstance(df, pd.DataFrame):
+              with lock:
+                 state["last_update"] = "Scrip Master Busy - Retry in 2s"
+              return False
            df.columns = [str(c).strip() for c in df.columns]
            scrip_cache["df"] = df
         else:
-           df = scrip_cache["df"]
-        
+            df = scrip_cache["df"]
+
         now_ist = datetime.now(IST)
         study_dt = state.get("study_date", "").strip()
         if study_dt:
@@ -274,7 +279,9 @@ def poll_worker():
                 cfg["seg"]: list(sec_ids),
                 cfg["idx_exch"]: [int(cfg["spot_id"])]
             })
-            data_root = resp.get("data", {}).get("data", {}) if isinstance(resp.get("data"), dict) else {}
+            #data_root = resp.get("data", {}).get("data", {}) if isinstance(resp.get("data"), dict) else {}
+            data_root = resp.get("data", {}).get("data", {}) if (isinstance(resp, dict) and isinstance(resp.get("data"), dict)) else {}
+
             q_seg = data_root.get(cfg["seg"], {})
             if not q_seg:
                 with lock:
