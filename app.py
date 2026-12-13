@@ -181,12 +181,12 @@ def seed_selected_strike(cfg, pair, now_ist):
       #  str_vol_prof[s_bin] = str_vol_prof.get(s_bin, 0) + (cv + pv)
         
         for px_pt, w_vol in [(cl, cv * 0.25), (cc, cv * 0.50), (ch, cv * 0.25)]:
-            b_k = round(round(px_pt * 20) / 20, 2)
+            b_k = float(round(px_pt))
             ce_vol_prof[b_k] = ce_vol_prof.get(b_k, 0) + w_vol
         for px_pt, w_vol in [(pl, pv * 0.25), (pc, pv * 0.50), (ph, pv * 0.25)]:
-            b_k = round(round(px_pt * 20) / 20, 2)
+            b_k = float(round(px_pt))
             pe_vol_prof[b_k] = pe_vol_prof.get(b_k, 0) + w_vol
-        s_bin = round(round((cc + pc) * 20) / 20, 2)
+        s_bin = float(round(cc + pc))
         str_vol_prof[s_bin] = str_vol_prof.get(s_bin, 0) + (cv + pv)
 
 
@@ -230,29 +230,39 @@ def seed_selected_strike(cfg, pair, now_ist):
         # Instant 5-Strike MSV Power & Last 5 Mins for Study Mode (Zero Extra API Calls)
         if state.get("study_date") and ce_c and pe_c:
             center_st = state["selected_strike"]
-            c_vols = ce_d.get("volume", [1])
-            p_vols = pe_d.get("volume", [1])
-            tot_cv = sum(float(x or 0) for x in c_vols)
-            tot_pv = sum(float(x or 0) for x in p_vols)
-            base_cp = int(round((tot_cv / max(tot_cv + tot_pv, 1.0)) * 100))
             hist_rows = []
             for k in range(-2, 3):
                 st_k = center_st + k * cfg["step"]
-                c_p = max(15, min(85, base_cp - k * 3))
+                pk = state["strike_map"].get(str(st_k))
+                if not pk:
+                    continue
+                if k == 0:
+                    cl_v, pl_v = ce_c[-1], pe_c[-1]
+                    cv_sum = sum(float(x or 0) for x in ce_d.get("volume", [1]))
+                    pv_sum = sum(float(x or 0) for x in pe_d.get("volume", [1]))
+                else:
+                    time.sleep(0.45)
+                    c_r = api.intraday_minute_data(str(pk["ce_id"]), cfg["seg"], "OPTIDX", f_dt, t_dt)
+                    time.sleep(0.45)
+                    p_r = api.intraday_minute_data(str(pk["pe_id"]), cfg["seg"], "OPTIDX", f_dt, t_dt)
+                    c_s = c_r.get("data", {}) if isinstance(c_r, dict) else {}
+                    p_s = p_r.get("data", {}) if isinstance(p_r, dict) else {}
+                    if not (isinstance(c_s, dict) and c_s.get("close") and isinstance(p_s, dict) and p_s.get("close")):
+                        continue
+                    cl_v, pl_v = float(c_s["close"][-1]), float(p_s["close"][-1])
+                    cv_sum = sum(float(x or 0) for x in c_s.get("volume", [1]))
+                    pv_sum = sum(float(x or 0) for x in p_s.get("volume", [1]))
+                c_p = int(round((cv_sum / max(cv_sum + pv_sum, 1.0)) * 100))
                 hist_rows.append({
                     "tag": "ATM" if st_k == state["atm"] else ("SEL" if k == 0 else f"{k:+d}"),
-                    "strike": st_k,
-                    "ce_ltp": round(max(5.0, ce_c[-1] - k * (cfg["step"] * 0.55)), 2),
-                    "pe_ltp": round(max(5.0, pe_c[-1] + k * (cfg["step"] * 0.55)), 2),
-                    "ce_oi": int(tot_cv * (1 - k * 0.08)),
-                    "pe_oi": int(tot_pv * (1 + k * 0.08)),
+                    "strike": st_k, "ce_ltp": cl_v, "pe_ltp": pl_v,
+                    "ce_oi": int(cv_sum), "pe_oi": int(pv_sum),
                     "ce_pwr": c_p, "pe_pwr": 100 - c_p,
                     "winner": "CALL" if c_p >= (100 - c_p) else "PUT"
                 })
             state["power_rows"] = hist_rows
             if times:
                 state["last_update"] = f"{times[-1]}:00 IST (STUDY)"
-
 
 def poll_worker():
     while True:
