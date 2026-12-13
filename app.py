@@ -224,6 +224,10 @@ def seed_selected_strike(cfg, pair, now_ist):
             state["ce_poc"]   = max(ce_vol_prof, key=ce_vol_prof.get)
             state["pe_poc"]   = max(pe_vol_prof, key=pe_vol_prof.get)
             state["str_tloc"] = max(str_vol_prof, key=str_vol_prof.get)
+            state["ce_vp"]  = ce_vol_prof
+            state["pe_vp"]  = pe_vol_prof
+            state["str_vp"] = str_vol_prof
+
         state["chart"] = {
             "times": times,
             "ce_o": ce_o, "ce_h": ce_h, "ce_l": ce_l, "ce": ce_c,
@@ -369,6 +373,18 @@ def poll_worker():
                         continue
                     ltp = float(qd.get("last_price", 0))
                     state[f"{leg}_ltp"] = ltp
+                    vol_now = int(qd.get("volume", 0))
+                    vol_prev = state.get(f"{leg}_last_vol", vol_now)
+                    v_diff = max(0, vol_now - vol_prev)
+                    state[f"{leg}_last_vol"] = vol_now
+                    if ltp > 0 and v_diff > 0:
+                        vp_key = f"{leg}_vp"
+                        if vp_key not in state:
+                           state[vp_key] = {}
+                        b_px = float(round(ltp))
+                        state[vp_key][b_px] = state[vp_key].get(b_px, 0) + v_diff
+                        state[f"{leg}_poc"] = max(state[vp_key], key=state[vp_key].get)
+                    
                     depth = qd.get("depth", {})
                     cb = {f"{float(round(float(x['price']))):.2f}": int(x["quantity"]) for x in depth.get("buy", []) if float(x.get("price", 0)) > 0}
                     ca = {f"{float(round(float(x['price']))):.2f}": int(x["quantity"]) for x in depth.get("sell", []) if float(x.get("price", 0)) > 0}
@@ -401,6 +417,13 @@ def poll_worker():
                     state["chart"]["ce_vwap"].append(state["chart"]["ce_vwap"][-1] if state["chart"]["ce_vwap"] else state["ce_ltp"])
                     state["chart"]["pe_vwap"].append(state["chart"]["pe_vwap"][-1] if state["chart"]["pe_vwap"] else state["pe_ltp"])
                 state["last_update"] = now.strftime("%H:%M:%S IST")
+                if state["ce_ltp"] > 0 and state["pe_ltp"] > 0:
+                    if "str_vp" not in state:
+                        state["str_vp"] = {}
+                    s_px = float(round(state["ce_ltp"] + state["pe_ltp"]))
+                    state["str_vp"][s_px] = state["str_vp"].get(s_px, 0) + 1
+                    state["str_tloc"] = max(state["str_vp"], key=state["str_vp"].get)
+
         except Exception as e:
             with lock:
                 state["last_update"] = f"Retry: {e}"
