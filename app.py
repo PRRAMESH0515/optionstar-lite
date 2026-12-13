@@ -49,29 +49,40 @@ state = {
     "last_update": "Waiting for Token...",
 }
 prev_books = {"ce_bid": {}, "ce_ask": {}, "pe_bid": {}, "pe_ask": {}}
+scrip_cache = {"df": None}
+
 def init_index(index_name="NIFTY", custom_strike=None):
     try:
         api = dhan_client["api"]
         cfg = INDEX_CFG[index_name]
-        df = api.fetch_security_list("compact")
-        df.columns = [str(c).strip() for c in df.columns]
-
+        if scrip_cache["df"] is None:
+           df = api.fetch_security_list("compact")
+           df.columns = [str(c).strip() for c in df.columns]
+           scrip_cache["df"] = df
+        else:
+           df = scrip_cache["df"]
+        
         now_ist = datetime.now(IST)
-        to_dt = now_ist.strftime("%Y-%m-%d %H:%M:%S")
-        from_dt = (now_ist - timedelta(days=4)).strftime("%Y-%m-%d 09:15:00")
+        study_dt = state.get("study_date", "").strip()
+        if study_dt:
+            to_dt, from_dt = f"{study_dt} 15:30:00", f"{study_dt} 09:15:00"
+        else:
+            to_dt = now_ist.strftime("%Y-%m-%d %H:%M:%S")
+            from_dt = (now_ist - timedelta(days=4)).strftime("%Y-%m-%d 09:15:00")
+
         s_resp = api.intraday_minute_data(cfg["spot_id"], cfg["idx_exch"], "INDEX", from_dt, to_dt)
-        if not isinstance(s_resp, dict):
-            with lock:
-                state["last_update"] = "Paste Daily Token Above"
-            return False
-
-        closes = s_resp.get("data", {}).get("close", [])
+        s_data = s_resp.get("data", {}) if isinstance(s_resp, dict) else {}
+        closes = s_data.get("close", []) if isinstance(s_data, dict) else []
         if not closes:
-            with lock:
-                state["last_update"] = "Token Expired - Paste Fresh Token Above"
-            return False
-
-        spot = float(closes[-1])
+            if state.get("spot", 0) > 0 and state.get("strike_map"):
+                spot = state["spot"]
+            else:
+                with lock:
+                    state["last_update"] = "Token Expired - Paste Fresh Token Above"
+                return False
+        else:
+            spot = float(closes[-1])
+        
         atm = int(round(spot / cfg["step"]) * cfg["step"])
         sel_strike = int(custom_strike) if custom_strike else atm
 
@@ -174,7 +185,13 @@ def seed_selected_strike(cfg, pair, now_ist):
         state["ce_day_dom"][c_hi] = state["ce_day_dom"].get(c_hi, 0) - (int(cv) - ce_buy)
         state["pe_day_dom"][p_lo] = state["pe_day_dom"].get(p_lo, 0) + pe_buy
         state["pe_day_dom"][p_hi] = state["pe_day_dom"].get(p_hi, 0) - (int(pv) - pe_buy)
-
+        rem = n - 1 - i
+        for mins, b_key in [(2, "2m"), (5, "5m"), (15, "15m"), (30, "30m"), (60, "60m")]:
+            if rem < mins:
+                state[f"ce_{b_key}_dom"][c_lo] = state[f"ce_{b_key}_dom"].get(c_lo, 0) + ce_buy
+                state[f"ce_{b_key}_dom"][c_hi] = state[f"ce_{b_key}_dom"].get(c_hi, 0) - (int(cv) - ce_buy)
+                state[f"pe_{b_key}_dom"][p_lo] = state[f"pe_{b_key}_dom"].get(p_lo, 0) + pe_buy
+                state[f"pe_{b_key}_dom"][p_hi] = state[f"pe_{b_key}_dom"].get(p_hi, 0) - (int(pv) - pe_buy)
     with lock:
         if ce_c:
             state["ce_ltp"] = ce_c[-1]
