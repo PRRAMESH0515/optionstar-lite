@@ -405,13 +405,25 @@ def index():
 
 @app.route("/api/token", methods=["POST"])
 def set_token():
-    tok = request.json.get("token", "").strip()
-    if not tok:
-        return jsonify({"ok": False})
-    dhan_client["token"] = tok
-    dhan_client["api"] = dhanhq(CLIENT_ID, tok)
-    threading.Thread(target=init_index, args=(state["index"],), daemon=True).start()
-    return jsonify({"ok": True})
+    try:
+        tok = (request.get_json(silent=True) or {}).get("token", "").strip()
+        if not tok:
+            return jsonify({"ok": False, "err": "Empty token"})
+        dhan_client["token"] = tok
+        try:
+            from dhanhq import DhanContext
+            dhan_client["api"] = dhanhq(DhanContext(CLIENT_ID, tok))
+        except ImportError:
+            dhan_client["api"] = dhanhq(CLIENT_ID, tok)
+        with lock:
+            state["last_update"] = "Connecting to Dhan..."
+        threading.Thread(target=init_index, args=(state["index"],), daemon=True).start()
+        return jsonify({"ok": True})
+    except Exception as e:
+        with lock:
+            state["last_update"] = f"Token Err: {e}"
+        return jsonify({"ok": False, "err": str(e)}), 200
+
 
 @app.route("/api/config", methods=["POST"])
 def update_cfg():
