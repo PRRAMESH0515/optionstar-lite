@@ -100,7 +100,7 @@ def build_dex_panel(dom_bucket, buy_map, sell_map, all_tf_dom, ltp, tick):
     items = sorted([(float(k), int(v)) for k, v in dom_bucket.items()], key=lambda x: x[0], reverse=True)
     max_add_item = max(items, key=lambda x: x[1])
     max_cut_item = min(items, key=lambda x: x[1])
-    max_abs = max([abs(v) for _, v in items] +)
+    max_abs = max([abs(v) for _, v in items] or)
 
     tot_buy = sum(buy_map.values()) if buy_map else sum(v for _, v in items if v > 0)
     tot_sell = sum(sell_map.values()) if sell_map else sum(abs(v) for _, v in items if v < 0)
