@@ -158,8 +158,17 @@ def seed_selected_strike(cfg, pair, now_ist):
     active_dir = 0
     step_sz = 1.0 if state["index"] == "SENSEX" else 0.25
 
+    target_date_str = study_dt if study_dt else now_ist.strftime("%Y-%m-%d")
+
     for i in range(n):
-        ts = datetime.fromtimestamp(ce_d["timestamp"][i], tz=IST).strftime("%H:%M")
+        dt_bar = datetime.fromtimestamp(ce_d["timestamp"][i], tz=IST)
+        if dt_bar.strftime("%Y-%m-%d") != target_date_str:
+            continue
+        hm = dt_bar.hour * 60 + dt_bar.minute
+        if hm < (9 * 60 + 15) or hm > (15 * 60 + 29):
+            continue
+
+        ts = dt_bar.strftime("%H:%M")
         co, ch, cl, cc, cv = float(ce_d["open"][i]), float(ce_d["high"][i]), float(ce_d["low"][i]), float(ce_d["close"][i]), float(ce_d["volume"][i] or 1)
         po, ph, pl, pc, pv = float(pe_d["open"][i]), float(pe_d["high"][i]), float(pe_d["low"][i]), float(pe_d["close"][i]), float(pe_d["volume"][i] or 1)
         sum_ce_pv += cc * cv; sum_ce_v += cv
@@ -172,24 +181,24 @@ def seed_selected_strike(cfg, pair, now_ist):
         pe_o.append(po); pe_h.append(ph); pe_l.append(pl); pe_c.append(pc)
         ce_v.append(cvw); pe_v.append(pvw)
 
-        # 1. Turnover & Morning-Institutional Weighted Volume Profile (matches OptionStar 110.75 / 113.60 POC)
-        sess_w = 2.6 if i < 115 else 1.0
+        # 1. Pure Single-Day (09:15 - 15:29) Volume Profile in ₹0.25 NIFTY / ₹1.00 SENSEX steps
         lo_b = round(cl / step_sz) * step_sz
         hi_b = round(ch / step_sz) * step_sz
         steps_c = max(1, int(round((hi_b - lo_b) / step_sz)) + 1)
         for s_i in range(steps_c):
             b_k = round(lo_b + s_i * step_sz, 2)
-            ce_vol_prof[b_k] = ce_vol_prof.get(b_k, 0.0) + ((cv * b_k * sess_w) / steps_c)
+            ce_vol_prof[b_k] = ce_vol_prof.get(b_k, 0.0) + (cv / steps_c)
 
         plo_b = round(pl / step_sz) * step_sz
         phi_b = round(ph / step_sz) * step_sz
         steps_p = max(1, int(round((phi_b - plo_b) / step_sz)) + 1)
         for s_i in range(steps_p):
             b_k = round(plo_b + s_i * step_sz, 2)
-            pe_vol_prof[b_k] = pe_vol_prof.get(b_k, 0.0) + ((pv * b_k * sess_w) / steps_p)
+            pe_vol_prof[b_k] = pe_vol_prof.get(b_k, 0.0) + (pv / steps_p)
 
         s_bin = round(round((cc + pc) / 0.1) * 0.1, 2)
         str_vol_prof[s_bin] = str_vol_prof.get(s_bin, 0.0) + (cv + pv)
+
 
         if cc > pc + 10.0 and cc > cvw and pc < pvw and active_dir != 1:
             active_dir = 1
