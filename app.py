@@ -165,7 +165,7 @@ def build_dex_panel(dom_bucket, buy_bucket, sell_bucket, all_tf_dom, ltp, base_t
 
     rows = []
     for px, val in near[:26]:
-        pct = int(min(100, round((abs(val) / max_abs) * 100)))
+       # pct = int(min(100, round((abs(val) / max_abs) * 100)))
         b_v = grouped_buy.get(px, 0.0)
         s_v = grouped_sell.get(px, 0.0)
         is_add = (px == max_add_item[0] and val > 0)
