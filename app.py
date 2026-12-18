@@ -195,7 +195,8 @@ def init_index(idx_name):
         with lock:
             state["last_update"] = "Loading Dhan Scrip Master..."
         if not CSV_CACHE["text"]:
-            csv_url = "https://dhan.co" + "api-data/api-scrip-master.csv"
+            #csv_url = "https://dhan.co" + "api-data/api-scrip-master.csv"
+            csv_url = "https://images." + "dhan.co/api-data/api-scrip-master.csv"
             resp = requests.get(csv_url, timeout=25)
             CSV_CACHE["text"] = resp.text
 
