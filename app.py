@@ -161,7 +161,7 @@ def build_dex_panel(dom_bucket, buy_bucket, sell_bucket, all_tf_dom, ltp, base_t
         }
 
     near = [x for x in items if abs(x[0] - ltp) <= band_step * 14] or items[:26]
-    max_abs = max((abs(v) for _, v in near[:26]), default=1)
+    max_side = max([max(grouped_buy.get(p, 0.0), grouped_sell.get(p, 0.0)) for p, _ in near[:26]], default=1.0)
 
     rows = []
     for px, val in near[:26]:
@@ -182,8 +182,8 @@ def build_dex_panel(dom_bucket, buy_bucket, sell_bucket, all_tf_dom, ltp, base_t
             "txt": fmt_k(val),
             "tip": tooltip,
             # OptionStar exact rule: ONLY Left-Red when Delta < 0, ONLY Right-Green when Delta > 0
-            "neg_pct": pct if val < 0 else 0,
-            "pos_pct": pct if val > 0 else 0,
+            "neg_pct": int(min(100, round((s_v / max_side) * 100))),
+            "pos_pct": int(min(100, round((b_v / max_side) * 100))),
             "badge": badge,
             "is_ltp": px <= ltp < (px + band_step),
             "is_add": is_add,
