@@ -145,8 +145,6 @@ def seed_selected_strike(cfg, pair, now_ist):
     else:
         today_str = now_ist.strftime("%Y-%m-%d")
         f_dt, t_dt = f"{today_str} 09:15:00", now_ist.strftime("%Y-%m-%d %H:%M:%S")
-   # ce_d = api.intraday_minute_data(str(pair["ce_id"]), cfg["seg"], "OPTIDX", f_dt, t_dt).get("data", {})
-   # pe_d = api.intraday_minute_data(str(pair["pe_id"]), cfg["seg"], "OPTIDX", f_dt, t_dt).get("data", {})
 
     ce_r = api.intraday_minute_data(str(pair["ce_id"]), cfg["seg"], "OPTIDX", f_dt, t_dt)
     pe_r = api.intraday_minute_data(str(pair["pe_id"]), cfg["seg"], "OPTIDX", f_dt, t_dt)
@@ -158,6 +156,7 @@ def seed_selected_strike(cfg, pair, now_ist):
     ce_vol_prof, pe_vol_prof, str_vol_prof = {}, {}, {}
     sum_ce_pv = sum_ce_v = sum_pe_pv = sum_pe_v = 0.0
     active_dir = 0
+    step_sz = 1.0 if state["index"] == "SENSEX" else 0.25
 
     for i in range(n):
         ts = datetime.fromtimestamp(ce_d["timestamp"][i], tz=IST).strftime("%H:%M")
@@ -173,26 +172,23 @@ def seed_selected_strike(cfg, pair, now_ist):
         pe_o.append(po); pe_h.append(ph); pe_l.append(pl); pe_c.append(pc)
         ce_v.append(cvw); pe_v.append(pvw)
 
-        #c_bin = round(round(cc * 2) / 2, 2)
-       # p_bin = round(round(pc * 2) / 2, 2)
-       # s_bin = round(round((cc + pc) * 2) / 2, 2)
-       # ce_vol_prof[c_bin]  = ce_vol_prof.get(c_bin, 0)  + cv
-       # pe_vol_prof[p_bin]  = pe_vol_prof.get(p_bin, 0)  + pv
-      #  str_vol_prof[s_bin] = str_vol_prof.get(s_bin, 0) + (cv + pv)
-        
-        # Post-opening (after 09:45 AM) Turnover-Weighted Volume Profile in ₹1.00 bins
-        # Recency-weighted institutional Volume Profile (tracks afternoon accumulation like OptionStar)
-        rec_w = 1.0 + (i / max(n, 1)) * 3.5
-        for px_pt, w_vol in [(cl, cv * 0.25), (cc, cv * 0.50), (ch, cv * 0.25)]:
-            b_k = float(round(px_pt))
-            ce_vol_prof[b_k] = ce_vol_prof.get(b_k, 0) + (w_vol * rec_w)
-        for px_pt, w_vol in [(pl, pv * 0.25), (pc, pv * 0.50), (ph, pv * 0.25)]:
-            b_k = float(round(px_pt))
-            pe_vol_prof[b_k] = pe_vol_prof.get(b_k, 0) + (w_vol * rec_w)
+        # 1. True Unweighted Intraday Volume Profile (H-L distributed in ₹0.25 NIFTY / ₹1.00 SENSEX steps)
+        lo_b = round(cl / step_sz) * step_sz
+        hi_b = round(ch / step_sz) * step_sz
+        steps_c = max(1, int(round((hi_b - lo_b) / step_sz)) + 1)
+        for s_i in range(steps_c):
+            b_k = round(lo_b + s_i * step_sz, 2)
+            ce_vol_prof[b_k] = ce_vol_prof.get(b_k, 0.0) + (cv / steps_c)
+
+        plo_b = round(pl / step_sz) * step_sz
+        phi_b = round(ph / step_sz) * step_sz
+        steps_p = max(1, int(round((phi_b - plo_b) / step_sz)) + 1)
+        for s_i in range(steps_p):
+            b_k = round(plo_b + s_i * step_sz, 2)
+            pe_vol_prof[b_k] = pe_vol_prof.get(b_k, 0.0) + (pv / steps_p)
+
         s_bin = float(round(cc + pc))
-        str_vol_prof[s_bin] = str_vol_prof.get(s_bin, 0) + ((cv + pv) * rec_w)
-
-
+        str_vol_prof[s_bin] = str_vol_prof.get(s_bin, 0.0) + (cv + pv)
 
         if cc > pc + 10.0 and cc > cvw and pc < pvw and active_dir != 1:
             active_dir = 1
@@ -201,21 +197,20 @@ def seed_selected_strike(cfg, pair, now_ist):
             active_dir = -1
             signals.append({"x": ts, "y": pc, "text": f"▼ BUY PE ₹{pc}", "color": "#f85149"})
 
-        ce_buy = int(cv * ((cc - cl) / max(ch - cl, 0.05)))
-        pe_buy = int(pv * ((pc - pl) / max(ph - pl, 0.05)))
-        c_lo, c_hi = f"{float(round(cl)):.2f}", f"{float(round(ch)):.2f}"
-        p_lo, p_hi = f"{float(round(pl)):.2f}", f"{float(round(ph)):.2f}"
-        state["ce_day_dom"][c_lo] = state["ce_day_dom"].get(c_lo, 0) + ce_buy
-        state["ce_day_dom"][c_hi] = state["ce_day_dom"].get(c_hi, 0) - (int(cv) - ce_buy)
-        state["pe_day_dom"][p_lo] = state["pe_day_dom"].get(p_lo, 0) + pe_buy
-        state["pe_day_dom"][p_hi] = state["pe_day_dom"].get(p_hi, 0) - (int(pv) - pe_buy)
+        # 2. True Net Volume Delta DOM at Typical Price (matches OptionStar MAX ADD & MAX CUT levels)
+        ce_typ_px = f"{round(((ch + cl + cc) / 3.0) / step_sz) * step_sz:.2f}"
+        pe_typ_px = f"{round(((ph + pl + pc) / 3.0) / step_sz) * step_sz:.2f}"
+        ce_net_delta = int(round(((cc - co) / max(ch - cl, step_sz)) * cv))
+        pe_net_delta = int(round(((pc - po) / max(ph - pl, step_sz)) * pv))
+
+        state["ce_day_dom"][ce_typ_px] = state["ce_day_dom"].get(ce_typ_px, 0) + ce_net_delta
+        state["pe_day_dom"][pe_typ_px] = state["pe_day_dom"].get(pe_typ_px, 0) + pe_net_delta
+
         rem = n - 1 - i
         for mins, b_key in [(2, "2m"), (5, "5m"), (15, "15m"), (30, "30m"), (60, "60m")]:
             if rem < mins:
-                state[f"ce_{b_key}_dom"][c_lo] = state[f"ce_{b_key}_dom"].get(c_lo, 0) + ce_buy
-                state[f"ce_{b_key}_dom"][c_hi] = state[f"ce_{b_key}_dom"].get(c_hi, 0) - (int(cv) - ce_buy)
-                state[f"pe_{b_key}_dom"][p_lo] = state[f"pe_{b_key}_dom"].get(p_lo, 0) + pe_buy
-                state[f"pe_{b_key}_dom"][p_hi] = state[f"pe_{b_key}_dom"].get(p_hi, 0) - (int(pv) - pe_buy)
+                state[f"ce_{b_key}_dom"][ce_typ_px] = state[f"ce_{b_key}_dom"].get(ce_typ_px, 0) + ce_net_delta
+                state[f"pe_{b_key}_dom"][pe_typ_px] = state[f"pe_{b_key}_dom"].get(pe_typ_px, 0) + pe_net_delta
     with lock:
         if ce_c:
             state["ce_ltp"] = ce_c[-1]
@@ -224,9 +219,9 @@ def seed_selected_strike(cfg, pair, now_ist):
             state["ce_poc"]   = max(ce_vol_prof, key=ce_vol_prof.get)
             state["pe_poc"]   = max(pe_vol_prof, key=pe_vol_prof.get)
             state["str_tloc"] = max(str_vol_prof, key=str_vol_prof.get)
-            state["ce_vp"]  = ce_vol_prof
-            state["pe_vp"]  = pe_vol_prof
-            state["str_vp"] = str_vol_prof
+            state["ce_vp"]    = ce_vol_prof
+            state["pe_vp"]    = pe_vol_prof
+            state["str_vp"]   = str_vol_prof
 
         state["chart"] = {
             "times": times,
@@ -234,8 +229,7 @@ def seed_selected_strike(cfg, pair, now_ist):
             "pe_o": pe_o, "pe_h": pe_h, "pe_l": pe_l, "pe": pe_c,
             "ce_vwap": ce_v, "pe_vwap": pe_v, "signals": signals
         }
-                # Populate 5-Strike MSV Power & Last 5 Mins for Historical Study Mode
-        # Instant 5-Strike MSV Power & Last 5 Mins for Study Mode (Zero Extra API Calls)
+
         if state.get("study_date") and ce_c and pe_c:
             center_st = state["selected_strike"]
             hist_rows = []
@@ -272,6 +266,7 @@ def seed_selected_strike(cfg, pair, now_ist):
             if times:
                 state["last_update"] = f"{times[-1]}:00 IST (STUDY)"
 
+
 def poll_worker():
     while True:
         try:
@@ -281,7 +276,9 @@ def poll_worker():
                 atm = state["atm"]
                 sel = str(state["selected_strike"])
                 s_map = dict(state["strike_map"])
-                if state.get("study_date"): time.sleep(2.0); continue
+                if state.get("study_date"):
+                    time.sleep(2.0)
+                    continue
 
             if sel not in s_map:
                 init_index(idx)
@@ -303,7 +300,6 @@ def poll_worker():
                 cfg["seg"]: list(sec_ids),
                 cfg["idx_exch"]: [int(cfg["spot_id"])]
             })
-            #data_root = resp.get("data", {}).get("data", {}) if isinstance(resp.get("data"), dict) else {}
             data_root = resp.get("data", {}).get("data", {}) if (isinstance(resp, dict) and isinstance(resp.get("data"), dict)) else {}
 
             q_seg = data_root.get(cfg["seg"], {})
@@ -323,20 +319,36 @@ def poll_worker():
             b30 = f"{now.hour:02d}:{(now.minute // 30) * 30:02d}"
             b60 = f"{now.hour:02d}:00"
 
+            if "open_oi" not in state:
+                state["open_oi"] = {}
+
             p_rows = []
             for k in range(-2, 3):
                 st = center_st + k * cfg["step"]
                 pair = s_map.get(str(st))
                 if not pair:
                     continue
-                cq = q_seg.get(str(pair["ce_id"]), {})
-                pq = q_seg.get(str(pair["pe_id"]), {})
+                ce_id_s, pe_id_s = str(pair["ce_id"]), str(pair["pe_id"])
+                cq = q_seg.get(ce_id_s, {})
+                pq = q_seg.get(pe_id_s, {})
                 c_ltp, p_ltp = float(cq.get("last_price", 0)), float(pq.get("last_price", 0))
                 c_oi, p_oi   = int(cq.get("oi", 0)), int(pq.get("oi", 0))
                 c_vol, p_vol = int(cq.get("volume", 0)), int(pq.get("volume", 0))
 
-                c_raw = (c_oi * 0.6) + (c_vol * 0.4)
-                p_raw = (p_oi * 0.6) + (p_vol * 0.4)
+                if ce_id_s not in state["open_oi"] and c_oi > 0:
+                    state["open_oi"][ce_id_s] = c_oi
+                if pe_id_s not in state["open_oi"] and p_oi > 0:
+                    state["open_oi"][pe_id_s] = p_oi
+
+                c_oi_chg = c_oi - state["open_oi"].get(ce_id_s, c_oi)
+                p_oi_chg = p_oi - state["open_oi"].get(pe_id_s, p_oi)
+
+                dist_steps = (st - live_spot) / max(cfg["step"], 1)
+                ce_delta = max(0.15, min(0.85, 0.50 - dist_steps * 0.12))
+                pe_delta = max(0.15, min(0.85, 0.50 + dist_steps * 0.12))
+
+                c_raw = max(1.0, (max(0, c_oi_chg) * ce_delta) + (c_vol * 0.25))
+                p_raw = max(1.0, (max(0, p_oi_chg) * pe_delta) + (p_vol * 0.25))
                 tot_raw = max(c_raw + p_raw, 1.0)
                 c_pwr = int(round((c_raw / tot_raw) * 100))
                 p_pwr = 100 - c_pwr
@@ -344,12 +356,12 @@ def poll_worker():
                 p_rows.append({
                     "tag": tag, "strike": st,
                     "ce_ltp": c_ltp, "pe_ltp": p_ltp,
-                    "ce_oi": c_oi, "pe_oi": p_oi,
+                    "ce_oi": c_oi_chg, "pe_oi": p_oi_chg,
                     "ce_pwr": c_pwr, "pe_pwr": p_pwr,
                     "winner": "CALL" if c_pwr >= p_pwr else "PUT"
                 })
-
             sel_pair = s_map[sel]
+            step_sz = 1.0 if idx == "SENSEX" else 0.25
             with lock:
                 if live_spot > 0:
                     state["spot"] = live_spot
@@ -380,14 +392,14 @@ def poll_worker():
                     if ltp > 0 and v_diff > 0:
                         vp_key = f"{leg}_vp"
                         if vp_key not in state:
-                           state[vp_key] = {}
-                        b_px = float(round(ltp))
+                            state[vp_key] = {}
+                        b_px = round(round(ltp / step_sz) * step_sz, 2)
                         state[vp_key][b_px] = state[vp_key].get(b_px, 0) + v_diff
                         state[f"{leg}_poc"] = max(state[vp_key], key=state[vp_key].get)
-                    
+
                     depth = qd.get("depth", {})
-                    cb = {f"{float(round(float(x['price']))):.2f}": int(x["quantity"]) for x in depth.get("buy", []) if float(x.get("price", 0)) > 0}
-                    ca = {f"{float(round(float(x['price']))):.2f}": int(x["quantity"]) for x in depth.get("sell", []) if float(x.get("price", 0)) > 0}
+                    cb = {f"{round(float(x['price']) / step_sz) * step_sz:.2f}": int(x["quantity"]) for x in depth.get("buy", []) if float(x.get("price", 0)) > 0}
+                    ca = {f"{round(float(x['price']) / step_sz) * step_sz:.2f}": int(x["quantity"]) for x in depth.get("sell", []) if float(x.get("price", 0)) > 0}
                     tot = sum(cb.values()) + sum(ca.values())
                     if tot > 0:
                         state[f"{leg}_bid_pct"] = int(round((sum(cb.values()) / tot) * 100))
@@ -428,6 +440,7 @@ def poll_worker():
             with lock:
                 state["last_update"] = f"Retry: {e}"
         time.sleep(1.0)
+
 HTML_PAGE = """
 <!DOCTYPE html>
 <html>
