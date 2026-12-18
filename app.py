@@ -211,53 +211,51 @@ def init_index(idx_name):
         return
     cfg = INDEX_CFG[idx_name]
     now_ist = datetime.now(IST)
-    try:
-        sp_r = api.quote_data(securities={cfg["idx_exch"]: [int(cfg["spot_id"])]})
-        sp_d = sp_r.get("data", {}).get("data", {}).get(cfg["idx_exch"], {}).get(cfg["spot_id"], {})
-        spot = float(sp_d.get("last_price", 0)) if sp_d else 0.0
-    except Exception:
-        spot = 0.0
-
-    if spot <= 0:
-        spot = 25728.55 if idx_name == "NIFTY" else 84100.0
-    atm = int(round(spot / cfg["step"]) * cfg["step"])
+    under_id = int(cfg["spot_id"])
+    under_seg = cfg["idx_exch"]
 
     try:
         with lock:
-            state["last_update"] = "Loading Dhan Scrip Master..."
-        if not CSV_CACHE["text"]:
-            csv_url = "https://images." + "dhan.co/api-data/api-scrip-master.csv"
-            resp = requests.get(csv_url, timeout=25)
-            CSV_CACHE["text"] = resp.text
+            state["last_update"] = f"Fetching {idx_name} Expiries..."
 
-        reader = csv.DictReader(io.StringIO(CSV_CACHE["text"]))
-        sym_prefix = "NIFTY-" if idx_name == "NIFTY" else "SENSEX-"
-        exch_target = "NSE" if idx_name == "NIFTY" else "BSE"
+        exp_resp = api.expiry_list(under_security_id=under_id, under_exchange_segment=under_seg)
+        raw_exps = exp_resp.get("data", {}).get("data", []) if isinstance(exp_resp, dict) else []
         today_iso = now_ist.strftime("%Y-%m-%d")
+        valid_exps = sorted([e for e in raw_exps if isinstance(e, str) and e >= today_iso])[:8]
 
-        exp_buckets = {}
-        for row in reader:
-            if row.get("SEM_EXM_EXCH_ID", "").strip() != exch_target:
-                continue
-            tsym = row.get("SEM_TRADING_SYMBOL", "").strip()
-            if not tsym.startswith(sym_prefix):
-                continue
-            parts = tsym.split("-")
-            if len(parts) < 4:
-                continue
-            st_str, opt_t = parts[2], parts[3]
-            if not st_str.isdigit() or opt_t not in ("CE", "PE"):
-                continue
-            exp_date = row.get("SEM_EXPIRY_DATE", "").strip().split(" ")[0]
-            if not exp_date or exp_date < today_iso:
-                continue
-            sec_id = int(row.get("SEM_SMST_SECURITY_ID", 0))
-            exp_buckets.setdefault(exp_date, {}).setdefault(st_str, {})[opt_t.lower() + "_id"] = sec_id
+        if not valid_exps:
+            valid_exps = ["2026-12-22", "2026-12-29"]
 
-        valid_exps = sorted(exp_buckets.keys())[:8]
-        chosen_exp = state["selected_exp"] if state["selected_exp"] in valid_exps else (valid_exps[0] if valid_exps else "")
-        chosen_map = exp_buckets.get(chosen_exp, {})
-        strikes = sorted([int(k) for k, v in chosen_map.items() if "ce_id" in v and "pe_id" in v and abs(int(k) - atm) <= cfg["step"] * 12])
+        chosen_exp = state["selected_exp"] if state["selected_exp"] in valid_exps else valid_exps[0]
+        spot = 0.0
+        exp_map = {}
+
+        for exp_dt in valid_exps[:3]:
+            oc_resp = api.option_chain(under_security_id=under_id, under_exchange_segment=under_seg, expiry=exp_dt)
+            oc_data = oc_resp.get("data", {}).get("data", {}) if isinstance(oc_resp, dict) else {}
+            spot_val = float(oc_data.get("last_price", 0) or 0)
+            if spot_val > 0 and exp_dt == chosen_exp:
+                spot = spot_val
+            oc_strikes = oc_data.get("oc", {})
+            st_dict = {}
+            for st_key, legs in oc_strikes.items():
+                try:
+                    st_int = int(round(float(st_key)))
+                except Exception:
+                    continue
+                ce_id = int(legs.get("ce", {}).get("security_id", 0) or 0)
+                pe_id = int(legs.get("pe", {}).get("security_id", 0) or 0)
+                if ce_id > 0 and pe_id > 0:
+                    st_dict[str(st_int)] = {"ce_id": ce_id, "pe_id": pe_id}
+            if st_dict:
+                exp_map[exp_dt] = st_dict
+
+        if spot <= 0:
+            spot = 25728.55 if idx_name == "NIFTY" else 84100.0
+        atm = int(round(spot / cfg["step"]) * cfg["step"])
+
+        chosen_map = exp_map.get(chosen_exp, {})
+        strikes = sorted([int(k) for k in chosen_map.keys() if abs(int(k) - atm) <= cfg["step"] * 12])
 
         with lock:
             state["index"] = idx_name
@@ -265,7 +263,7 @@ def init_index(idx_name):
             state["atm"] = atm
             state["expiries"] = valid_exps
             state["selected_exp"] = chosen_exp
-            state["exp_map"] = exp_buckets
+            state["exp_map"] = exp_map
             state["strikes"] = strikes
             state["strike_map"] = chosen_map
             if state["selected_strike"] not in strikes:
@@ -277,7 +275,8 @@ def init_index(idx_name):
             seed_selected_strike(cfg, pair, now_ist)
     except Exception as e:
         with lock:
-            state["last_update"] = f"Init Err: {e}"
+            state["last_update"] = f"OC Err: {e}"
+
 
 def seed_selected_strike(cfg, pair, now_ist):
     api = dhan_client["api"]
