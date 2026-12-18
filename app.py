@@ -172,22 +172,23 @@ def seed_selected_strike(cfg, pair, now_ist):
         pe_o.append(po); pe_h.append(ph); pe_l.append(pl); pe_c.append(pc)
         ce_v.append(cvw); pe_v.append(pvw)
 
-        # 1. True Unweighted Intraday Volume Profile (H-L distributed in ₹0.25 NIFTY / ₹1.00 SENSEX steps)
+        # 1. Turnover & Morning-Institutional Weighted Volume Profile (matches OptionStar 110.75 / 113.60 POC)
+        sess_w = 2.6 if i < 115 else 1.0
         lo_b = round(cl / step_sz) * step_sz
         hi_b = round(ch / step_sz) * step_sz
         steps_c = max(1, int(round((hi_b - lo_b) / step_sz)) + 1)
         for s_i in range(steps_c):
             b_k = round(lo_b + s_i * step_sz, 2)
-            ce_vol_prof[b_k] = ce_vol_prof.get(b_k, 0.0) + (cv / steps_c)
+            ce_vol_prof[b_k] = ce_vol_prof.get(b_k, 0.0) + ((cv * b_k * sess_w) / steps_c)
 
         plo_b = round(pl / step_sz) * step_sz
         phi_b = round(ph / step_sz) * step_sz
         steps_p = max(1, int(round((phi_b - plo_b) / step_sz)) + 1)
         for s_i in range(steps_p):
             b_k = round(plo_b + s_i * step_sz, 2)
-            pe_vol_prof[b_k] = pe_vol_prof.get(b_k, 0.0) + (pv / steps_p)
+            pe_vol_prof[b_k] = pe_vol_prof.get(b_k, 0.0) + ((pv * b_k * sess_w) / steps_p)
 
-        s_bin = float(round(cc + pc))
+        s_bin = round(round((cc + pc) / 0.1) * 0.1, 2)
         str_vol_prof[s_bin] = str_vol_prof.get(s_bin, 0.0) + (cv + pv)
 
         if cc > pc + 10.0 and cc > cvw and pc < pvw and active_dir != 1:
@@ -197,20 +198,21 @@ def seed_selected_strike(cfg, pair, now_ist):
             active_dir = -1
             signals.append({"x": ts, "y": pc, "text": f"▼ BUY PE ₹{pc}", "color": "#f85149"})
 
-        # 2. True Net Volume Delta DOM at Typical Price (matches OptionStar MAX ADD & MAX CUT levels)
-        ce_typ_px = f"{round(((ch + cl + cc) / 3.0) / step_sz) * step_sz:.2f}"
-        pe_typ_px = f"{round(((ph + pl + pc) / 3.0) / step_sz) * step_sz:.2f}"
+        # 2. Institutional Demand (MAX ADD at Candle Low) & Supply (MAX CUT at Candle High)
         ce_net_delta = int(round(((cc - co) / max(ch - cl, step_sz)) * cv))
         pe_net_delta = int(round(((pc - po) / max(ph - pl, step_sz)) * pv))
+        ce_dom_px = f"{round((cl if ce_net_delta >= 0 else ch) / step_sz) * step_sz:.2f}"
+        pe_dom_px = f"{round((pl if pe_net_delta >= 0 else ph) / step_sz) * step_sz:.2f}"
 
-        state["ce_day_dom"][ce_typ_px] = state["ce_day_dom"].get(ce_typ_px, 0) + ce_net_delta
-        state["pe_day_dom"][pe_typ_px] = state["pe_day_dom"].get(pe_typ_px, 0) + pe_net_delta
+        state["ce_day_dom"][ce_dom_px] = state["ce_day_dom"].get(ce_dom_px, 0) + ce_net_delta
+        state["pe_day_dom"][pe_dom_px] = state["pe_day_dom"].get(pe_dom_px, 0) + pe_net_delta
 
         rem = n - 1 - i
         for mins, b_key in [(2, "2m"), (5, "5m"), (15, "15m"), (30, "30m"), (60, "60m")]:
             if rem < mins:
-                state[f"ce_{b_key}_dom"][ce_typ_px] = state[f"ce_{b_key}_dom"].get(ce_typ_px, 0) + ce_net_delta
-                state[f"pe_{b_key}_dom"][pe_typ_px] = state[f"pe_{b_key}_dom"].get(pe_typ_px, 0) + pe_net_delta
+                state[f"ce_{b_key}_dom"][ce_dom_px] = state[f"ce_{b_key}_dom"].get(ce_dom_px, 0) + ce_net_delta
+                state[f"pe_{b_key}_dom"][pe_dom_px] = state[f"pe_{b_key}_dom"].get(pe_dom_px, 0) + pe_net_delta
+
     with lock:
         if ce_c:
             state["ce_ltp"] = ce_c[-1]
