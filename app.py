@@ -172,6 +172,8 @@ def build_dex_panel(dom_bucket, buy_map, sell_map, all_tf_dom, ltp, tick):
         "trap": trap_info,
         "tf_nets": tf_nets
     }
+CSV_CACHE = {"text": ""}
+
 def init_index(idx_name):
     api = dhan_client["api"]
     if not api:
@@ -189,43 +191,62 @@ def init_index(idx_name):
         spot = 25728.55 if idx_name == "NIFTY" else 84100.0
     atm = int(round(spot / cfg["step"]) * cfg["step"])
 
-    resp = requests.get("https://dhan.co", timeout=15)
-    reader = csv.DictReader(io.StringIO(resp.text))
-    sym_prefix = "NIFTY-" if idx_name == "NIFTY" else "SENSEX-"
-    exch_target = "NSE" if idx_name == "NIFTY" else "BSE"
+    try:
+        with lock:
+            state["last_update"] = "Loading Dhan Scrip Master..."
+        if not CSV_CACHE["text"]:
+            csv_url = "https://dhan.co" + "api-data/api-scrip-master.csv"
+            resp = requests.get(csv_url, timeout=25)
+            CSV_CACHE["text"] = resp.text
 
-    exp_buckets = {}
-    for row in reader:
-        if row.get("SEM_EXM_EXCH_ID", "").strip() != exch_target:
-            continue
-        tsym = row.get("SEM_TRADING_SYMBOL", "").strip()
-        if not tsym.startswith(sym_prefix):
-            continue
-        parts = tsym.split("-")
-        if len(parts) < 4:
-            continue
-        exp_str, st_str, opt_t = parts[1], parts[2], parts[3]
-        if not st_str.isdigit() or opt_t not in ("CE", "PE"):
-            continue
-        sec_id = int(row.get("SEM_SMST_SECURITY_ID", 0))
-        exp_buckets.setdefault(exp_str, {}).setdefault(st_str, {})[opt_t.lower() + "_id"] = sec_id
+        reader = csv.DictReader(io.StringIO(CSV_CACHE["text"]))
+        sym_prefix = "NIFTY-" if idx_name == "NIFTY" else "SENSEX-"
+        exch_target = "NSE" if idx_name == "NIFTY" else "BSE"
 
-    valid_exps = sorted(exp_buckets.keys())
-    chosen_map = exp_buckets[valid_exps[0]] if valid_exps else {}
-    strikes = sorted([int(k) for k, v in chosen_map.items() if "ce_id" in v and "pe_id" in v and abs(int(k) - atm) <= cfg["step"] * 12])
+        exp_buckets = {}
+        for row in reader:
+            if row.get("SEM_EXM_EXCH_ID", "").strip() != exch_target:
+                continue
+            tsym = row.get("SEM_TRADING_SYMBOL", "").strip()
+            if not tsym.startswith(sym_prefix):
+                continue
+            parts = tsym.split("-")
+            if len(parts) < 4:
+                continue
+            exp_str, st_str, opt_t = parts[1], parts[2], parts[3]
+            if not st_str.isdigit() or opt_t not in ("CE", "PE"):
+                continue
+            sec_id = int(row.get("SEM_SMST_SECURITY_ID", 0))
+            exp_buckets.setdefault(exp_str, {}).setdefault(st_str, {})[opt_t.lower() + "_id"] = sec_id
 
-    with lock:
-        state["index"] = idx_name
-        state["spot"] = spot
-        state["atm"] = atm
-        state["strikes"] = strikes
-        state["strike_map"] = chosen_map
-        if state["selected_strike"] not in strikes:
-            state["selected_strike"] = atm if atm in strikes else (strikes[len(strikes) // 2] if strikes else atm)
+        # Sort expiries chronologically (e.g. Dec2026 -> Jan2027)
+        def _exp_key(s):
+            try:
+                return datetime.strptime(s, "%b%Y")
+            except Exception:
+                return datetime.max
 
-    pair = chosen_map.get(str(state["selected_strike"]))
-    if pair:
-        seed_selected_strike(cfg, pair, now_ist)
+        valid_exps = sorted(exp_buckets.keys(), key=_exp_key)
+        chosen_map = exp_buckets[valid_exps[0]] if valid_exps else {}
+        strikes = sorted([int(k) for k, v in chosen_map.items() if "ce_id" in v and "pe_id" in v and abs(int(k) - atm) <= cfg["step"] * 12])
+
+        with lock:
+            state["index"] = idx_name
+            state["spot"] = spot
+            state["atm"] = atm
+            state["strikes"] = strikes
+            state["strike_map"] = chosen_map
+            if state["selected_strike"] not in strikes:
+                state["selected_strike"] = atm if atm in strikes else (strikes[len(strikes) // 2] if strikes else atm)
+            state["last_update"] = f"Loaded {len(strikes)} strikes ({valid_exps[0] if valid_exps else 'N/A'})"
+
+        pair = chosen_map.get(str(state["selected_strike"]))
+        if pair:
+            seed_selected_strike(cfg, pair, now_ist)
+    except Exception as e:
+        with lock:
+            state["last_update"] = f"Init Err: {e}"
+
 
 def seed_selected_strike(cfg, pair, now_ist):
     api = dhan_client["api"]
