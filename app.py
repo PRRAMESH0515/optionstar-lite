@@ -1,3 +1,4 @@
+import os
 import time
 import csv
 import io
@@ -26,6 +27,9 @@ state = {
     "selected_strike": 0,
     "strikes": [],
     "strike_map": {},
+    "expiries": [],
+    "selected_exp": "",
+    "exp_map": {},
     "study_date": "",
     "last_update": "Paste Daily Token & Click Update",
     "ce_ltp": 0.0, "pe_ltp": 0.0,
@@ -142,18 +146,27 @@ def build_dex_panel(dom_bucket, buy_map, sell_map, all_tf_dom, ltp, tick):
             "stop_note": f"🛑 TRAP STOP: ₹{stop_lvl:.2f} (Drop below breaks bull trap)"
         }
 
-    near = [x for x in items if abs(x[0] - ltp) <= tick * 15] or items[:26]
+    near = [x for x in items if abs(x[0] - ltp) <= tick * 18] or items[:30]
     rows = []
-    for px, val in near[:26]:
+    for px, val in near[:30]:
         pct = int(min(100, round((abs(val) / max_abs) * 100)))
+        is_add = (px == max_add_item[0] and val > 0)
+        is_cut = (px == max_cut_item[0] and val < 0)
+        badge = ""
+        if is_add:
+            badge = f"MAX {fmt_k(val)} ▲ @ {px:.2f}"
+        elif is_cut:
+            badge = f"MAX {fmt_k(val)} ▼ @ {px:.2f}"
         rows.append({
             "px": f"{px:.2f}",
             "val": val,
             "txt": fmt_k(val),
-            "pct": pct,
+            "neg_pct": pct if val < 0 else 0,
+            "pos_pct": pct if val > 0 else 0,
+            "badge": badge,
             "is_ltp": abs(px - ltp) <= (tick * 0.6),
-            "is_add": px == max_add_item[0] and val > 0,
-            "is_cut": px == max_cut_item[0] and val < 0,
+            "is_add": is_add,
+            "is_cut": is_cut,
             "is_trap": trap_band_px is not None and abs(px - trap_band_px) <= (tick * 0.6),
         })
 
@@ -225,16 +238,18 @@ def init_index(idx_name):
             sec_id = int(row.get("SEM_SMST_SECURITY_ID", 0))
             exp_buckets.setdefault(exp_date, {}).setdefault(st_str, {})[opt_t.lower() + "_id"] = sec_id
 
-        # Pick nearest weekly expiry date (e.g. 2026-12-22 instead of monthly 2026-12-29)
-        valid_exps = sorted(exp_buckets.keys())
-        chosen_exp = valid_exps[0] if valid_exps else ""
-        chosen_map = exp_buckets[chosen_exp] if chosen_exp else {}
+        valid_exps = sorted(exp_buckets.keys())[:8]
+        chosen_exp = state["selected_exp"] if state["selected_exp"] in valid_exps else (valid_exps[0] if valid_exps else "")
+        chosen_map = exp_buckets.get(chosen_exp, {})
         strikes = sorted([int(k) for k, v in chosen_map.items() if "ce_id" in v and "pe_id" in v and abs(int(k) - atm) <= cfg["step"] * 12])
 
         with lock:
             state["index"] = idx_name
             state["spot"] = spot
             state["atm"] = atm
+            state["expiries"] = valid_exps
+            state["selected_exp"] = chosen_exp
+            state["exp_map"] = exp_buckets
             state["strikes"] = strikes
             state["strike_map"] = chosen_map
             if state["selected_strike"] not in strikes:
@@ -247,7 +262,6 @@ def init_index(idx_name):
     except Exception as e:
         with lock:
             state["last_update"] = f"Init Err: {e}"
-
 def seed_selected_strike(cfg, pair, now_ist):
     api = dhan_client["api"]
     study_dt = state.get("study_date", "").strip()
@@ -290,7 +304,6 @@ def seed_selected_strike(cfg, pair, now_ist):
         po, ph, pl, pc, pv = float(pe_d["open"][i]), float(pe_d["high"][i]), float(pe_d["low"][i]), float(pe_d["close"][i]), float(pe_d["volume"][i] or 1)
         ce_ltp, pe_ltp = cc, pc
 
-        # Synced with Pine Script Volume-Density Cluster POC (locks CE ~110.75 & steps PE -> 113.25)
         ce_score = cv / (max(ch - cl, step_sz) ** 0.5)
         if ce_score > max_ce_vol:
             max_ce_vol = ce_score
@@ -419,7 +432,6 @@ def poll_worker():
         except Exception:
             pass
         time.sleep(1.0)
-
 @app.route("/")
 def index():
     return render_template_string(HTML_PAGE)
@@ -445,18 +457,22 @@ def set_token():
             state["last_update"] = f"Token Err: {e}"
         return jsonify({"ok": False, "err": str(e)}), 200
 
-
 @app.route("/api/config", methods=["POST"])
 def update_cfg():
-    body = request.json or {}
+    body = request.get_json(silent=True) or {}
     idx = body.get("index", state["index"])
+    exp = body.get("expiry", state["selected_exp"])
     st = int(body.get("strike", state["selected_strike"]))
     dt = body.get("study_date", "").strip()
     need_reinit = (idx != state["index"])
     with lock:
         state["index"] = idx
+        state["selected_exp"] = exp
         state["selected_strike"] = st
         state["study_date"] = dt
+        if not need_reinit and exp in state["exp_map"]:
+            state["strike_map"] = state["exp_map"][exp]
+            state["strikes"] = sorted([int(k) for k, v in state["strike_map"].items() if "ce_id" in v and "pe_id" in v and abs(int(k) - state["atm"]) <= INDEX_CFG[idx]["step"] * 12])
     if need_reinit:
         threading.Thread(target=init_index, args=(idx,), daemon=True).start()
     else:
@@ -480,6 +496,8 @@ def get_state():
             "atm": state["atm"],
             "selected_strike": state["selected_strike"],
             "strikes": state["strikes"],
+            "expiries": state["expiries"],
+            "selected_exp": state["selected_exp"],
             "last_update": state["last_update"],
             "ce_ltp": state["ce_ltp"],
             "pe_ltp": state["pe_ltp"],
@@ -508,10 +526,10 @@ HTML_PAGE = """<!DOCTYPE html>
   .card { background:#fff; border:1px solid #cbd5e1; border-radius:6px; padding:8px; text-align:center; }
   .card-title { font-size:10px; color:#64748b; font-weight:700; text-transform:uppercase; }
   .card-val { font-size:18px; font-weight:800; margin:3px 0; }
-  .main-grid { display:grid; grid-template-columns:340px 1fr; gap:14px; padding:0 14px 14px; }
+  .main-grid { display:grid; grid-template-columns:360px 1fr; gap:14px; padding:0 14px 14px; }
   .dom-box { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
-  table.dom-tbl { width:100%; border-collapse:collapse; background:#fff; font-size:12px; }
-  table.dom-tbl th, table.dom-tbl td { border:1px solid #0f172a; padding:5px 6px; text-align:center; font-weight:700; }
+  table.dom-tbl { width:100%; border-collapse:collapse; background:#fff; font-size:11px; }
+  table.dom-tbl th, table.dom-tbl td { border:1px solid #0f172a; padding:5px 4px; text-align:center; font-weight:700; }
   .bg-add { background:#22c55e; color:#000; }
   .bg-cut { background:#f97316; color:#000; }
   .bg-pe-add { background:#ef4444; color:#fff; }
@@ -519,11 +537,16 @@ HTML_PAGE = """<!DOCTYPE html>
   .dex-col { background:#111827; border:1px solid #1f2937; border-radius:6px; padding:8px; display:flex; flex-direction:column; justify-content:space-between; }
   .dex-hdr { font-size:11px; border-bottom:1px solid #1f2937; padding-bottom:6px; margin-bottom:6px; line-height:1.45; }
   .trap-top { background:#1e293b; border-left:3px solid #f85149; padding:4px 6px; border-radius:3px; margin-top:5px; font-size:11px; font-weight:700; }
-  .ladder-row { display:grid; grid-template-columns:52px 1fr 72px; align-items:center; font-size:11px; height:18px; border-bottom:1px solid #1e293b44; padding:0 2px; }
-  .bar-bg { background:#1e293b; height:12px; border-radius:2px; overflow:hidden; }
-  .bar-fill-pos { background:#10b981; height:100%; }
+  .ladder-row { display:grid; grid-template-columns:1fr 56px 1fr 62px; align-items:center; font-size:11px; height:19px; border-bottom:1px solid #1e293b44; padding:0 2px; gap:2px; }
+  .side-left { display:flex; justify-content:flex-end; align-items:center; background:#1e293b66; height:13px; border-radius:2px 0 0 2px; overflow:hidden; position:relative; }
+  .side-right { display:flex; justify-content:flex-start; align-items:center; background:#1e293b66; height:13px; border-radius:0 2px 2px 0; overflow:hidden; position:relative; }
   .bar-fill-neg { background:#ef4444; height:100%; }
+  .bar-fill-pos { background:#10b981; height:100%; }
+  .px-mid { text-align:center; font-weight:700; color:#cbd5e1; border-left:1px solid #334155; border-right:1px solid #334155; }
+  .max-tag-add { background:#059669; color:#fff; font-size:9px; font-weight:800; padding:0 4px; border-radius:2px; white-space:nowrap; }
+  .max-tag-cut { background:#dc2626; color:#fff; font-size:9px; font-weight:800; padding:0 4px; border-radius:2px; white-space:nowrap; }
   .ltp-row { background:#eab308 !important; color:#000 !important; font-weight:800; border-radius:2px; }
+  .ltp-row .px-mid { color:#000 !important; }
   .trap-row { background:#7f1d1d66; border:1px dashed #f85149; }
   .trap-bottom { margin-top:6px; background:#1e1b24; border:1px solid #ef4444; color:#fca5a5; padding:5px 7px; border-radius:4px; font-size:11px; font-weight:700; }
   .tf-strip { display:grid; grid-template-columns:repeat(6, 1fr); gap:3px; margin-top:6px; text-align:center; font-size:9px; }
@@ -540,9 +563,10 @@ HTML_PAGE = """<!DOCTYPE html>
     <span id="atmTxt" style="color:#475569;">ATM: 0 | Sel: 0</span>
   </div>
   <div class="controls">
-    <input id="tokIn" type="password" placeholder="Paste Daily Dhan Token..." style="width:170px;">
+    <input id="tokIn" type="password" placeholder="Paste Daily Dhan Token..." style="width:160px;">
     <button class="btn-green" onclick="saveToken()">Update Token & Connect</button>
     <select id="idxSel" onchange="pushCfg()"><option value="NIFTY">NIFTY</option><option value="SENSEX">SENSEX</option></select>
+    <select id="expSel" onchange="pushCfg()"></select>
     <select id="stSel" onchange="pushCfg()"></select>
     <select id="winSel"><option value="day" selected>FULL DAY DOM</option><option value="60m">60-MIN</option><option value="30m">30-MIN</option><option value="15m">15-MIN</option><option value="5m">5-MIN</option><option value="2m">2-MIN</option></select>
     <input id="dtIn" type="date" onchange="pushCfg()">
@@ -574,12 +598,12 @@ HTML_PAGE = """<!DOCTYPE html>
     <div class="dom-box">
       <table class="dom-tbl">
         <tr><th colspan="2">DOM Values - CE</th></tr>
-        <tr><td>Max Add</td><td>Max Cut</td></tr>
+        <tr><td>Max Add (SB)</td><td>Max Cut (SC)</td></tr>
         <tr><td class="bg-add" id="ceAddCell">0.00</td><td class="bg-cut" id="ceCutCell">0.00</td></tr>
       </table>
       <table class="dom-tbl">
         <tr><th colspan="2">DOM Values - PE</th></tr>
-        <tr><td>Max Add</td><td>Max Cut</td></tr>
+        <tr><td>Max Add (SB)</td><td>Max Cut (SC)</td></tr>
         <tr><td class="bg-pe-add" id="peAddCell">0.00</td><td class="bg-cut" id="peCutCell">0.00</td></tr>
       </table>
     </div>
@@ -602,6 +626,7 @@ async function saveToken(){
 async function pushCfg(){
   await fetch('/api/config', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({
     index: document.getElementById('idxSel').value,
+    expiry: document.getElementById('expSel').value || "",
     strike: document.getElementById('stSel').value || 0,
     study_date: document.getElementById('dtIn').value
   })});
@@ -611,12 +636,13 @@ function renderDexCol(elId, title, accent, p){
   if (!p) return;
   const rowsHtml = (p.rows || []).map(r => {
     const cls = r.is_ltp ? 'ladder-row ltp-row' : (r.is_trap ? 'ladder-row trap-row' : 'ladder-row');
-    const fillCls = r.val >= 0 ? 'bar-fill-pos' : 'bar-fill-neg';
-    const tag = r.is_trap ? ' TRAP' : (r.is_add ? ' ▲' : (r.is_cut ? ' ▼' : ''));
+    const tag = r.is_trap ? ' TRAP' : '';
+    const inlineBadge = r.is_add ? `<span class="max-tag-add">${r.badge}</span>` : (r.is_cut ? `<span class="max-tag-cut">${r.badge}</span>` : '');
     return `<div class="${cls}">
-      <span>${r.px}</span>
-      <div class="bar-bg"><div class="${fillCls}" style="width:${r.pct}%"></div></div>
-      <span style="text-align:right;">${r.txt}${tag}</span>
+      <div class="side-left">${r.is_cut ? inlineBadge : ''}<div class="bar-fill-neg" style="width:${r.neg_pct}%"></div></div>
+      <div class="px-mid">${r.px}</div>
+      <div class="side-right"><div class="bar-fill-pos" style="width:${r.pos_pct}%"></div>${r.is_add ? inlineBadge : ''}</div>
+      <span style="text-align:right;font-size:10px;">${r.txt}${tag}</span>
     </div>`;
   }).join('');
 
@@ -660,13 +686,17 @@ async function poll(){
     document.getElementById('ceLtpVal').innerText = `LTP: ₹${d.ce_ltp.toFixed(2)}`;
     document.getElementById('peLtpVal').innerText = `LTP: ₹${d.pe_ltp.toFixed(2)}`;
     document.getElementById('tlocVal').innerText = d.str_tloc.toFixed(2);
-    document.getElementById('ceAddCell').innerText = d.ce_panel.add.px.toFixed(2);
-    document.getElementById('ceCutCell').innerText = d.ce_panel.cut.px.toFixed(2);
-    document.getElementById('peAddCell').innerText = d.pe_panel.add.px.toFixed(2);
-    document.getElementById('peCutCell').innerText = d.pe_panel.cut.px.toFixed(2);
+    document.getElementById('ceAddCell').innerText = `${d.ce_panel.add.px.toFixed(2)} (SB ${d.ce_panel.add.qty})`;
+    document.getElementById('ceCutCell').innerText = `${d.ce_panel.cut.px.toFixed(2)} (SC ${d.ce_panel.cut.qty})`;
+    document.getElementById('peAddCell').innerText = `${d.pe_panel.add.px.toFixed(2)} (SB ${d.pe_panel.add.qty})`;
+    document.getElementById('peCutCell').innerText = `${d.pe_panel.cut.px.toFixed(2)} (SC ${d.pe_panel.cut.qty})`;
     document.getElementById('dexResVal').innerText = `RESULT: ${d.dex.result}`;
     document.getElementById('dexResVal').style.color = d.dex.clr || '#0f172a';
 
+    const expSel = document.getElementById('expSel');
+    if (d.expiries && d.expiries.length && expSel.options.length !== d.expiries.length){
+      expSel.innerHTML = d.expiries.map(e => `<option value="${e}" ${e===d.selected_exp?'selected':''}>${e}</option>`).join('');
+    }
     const stSel = document.getElementById('stSel');
     if (d.strikes && d.strikes.length && stSel.options.length !== d.strikes.length){
       stSel.innerHTML = d.strikes.map(s => `<option value="${s}" ${s===d.selected_strike?'selected':''}>Strike ${s}</option>`).join('');
@@ -683,7 +713,8 @@ setInterval(poll, 1000);
 </body>
 </html>"""
 
+threading.Thread(target=poll_worker, daemon=True).start()
+
 if __name__ == "__main__":
-    import os
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port, debug=False)
