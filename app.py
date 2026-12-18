@@ -37,8 +37,10 @@ state = {
     "dex_summary": {"ce_net": "+0", "pe_net": "+0", "result": "WAITING", "clr": "#64748b", "flow_bars": []},
     "ce_dom": {"2m": {}, "5m": {}, "15m": {}, "30m": {}, "60m": {}, "day": {}},
     "pe_dom": {"2m": {}, "5m": {}, "15m": {}, "30m": {}, "60m": {}, "day": {}},
-    "ce_buy_vol": {}, "ce_sell_vol": {},
-    "pe_buy_vol": {}, "pe_sell_vol": {},
+    "ce_buy_tf": {"2m": {}, "5m": {}, "15m": {}, "30m": {}, "60m": {}, "day": {}},
+    "ce_sell_tf": {"2m": {}, "5m": {}, "15m": {}, "30m": {}, "60m": {}, "day": {}},
+    "pe_buy_tf": {"2m": {}, "5m": {}, "15m": {}, "30m": {}, "60m": {}, "day": {}},
+    "pe_sell_tf": {"2m": {}, "5m": {}, "15m": {}, "30m": {}, "60m": {}, "day": {}},
     "ce_vp": {}, "pe_vp": {},
     "ce_last_vol": 0, "pe_last_vol": 0,
     "max_ce_vol": 0.0, "max_pe_vol": 0.0,
@@ -81,7 +83,8 @@ def classify_optionstar_flow(ce_del, pe_del, ce_chg, pe_chg):
     if pe_del > noise:
         return "PE BUY", "#f85149"
     return ("CE SELL" if ce_del < -noise else "PE SELL"), "#f97316"
-def build_dex_panel(dom_bucket, buy_map, sell_map, all_tf_dom, ltp, tick):
+
+def build_dex_panel(dom_bucket, buy_bucket, sell_bucket, all_tf_dom, ltp, base_tick):
     empty_trap = {
         "has_trap": False,
         "status": "NO TRAP DETECTED",
@@ -101,33 +104,44 @@ def build_dex_panel(dom_bucket, buy_map, sell_map, all_tf_dom, ltp, tick):
             "tf_nets": {k: "+0" for k in ("2m", "5m", "15m", "30m", "60m", "day")}
         }
 
-    items = sorted([(float(k), int(v)) for k, v in dom_bucket.items()], key=lambda x: x[0], reverse=True)
+    # Dynamic OptionStar band step: ₹1.00 when LTP > 120 (NIFTY), ₹0.50 when LTP <= 120 (₹2.00/₹1.00 SENSEX)
+    if base_tick >= 1.0:
+        band_step = 2.0 if ltp > 300 else 1.0
+    else:
+        band_step = 1.00 if ltp > 120 else 0.50
+
+    grouped_net, grouped_buy, grouped_sell = {}, {}, {}
+    for k_str, net_v in dom_bucket.items():
+        px_f = float(k_str)
+        b_px = round((int(px_f / band_step)) * band_step, 2)
+        grouped_net[b_px] = grouped_net.get(b_px, 0) + int(net_v)
+        grouped_buy[b_px] = grouped_buy.get(b_px, 0.0) + float(buy_bucket.get(k_str, 0.0))
+        grouped_sell[b_px] = grouped_sell.get(b_px, 0.0) + float(sell_bucket.get(k_str, 0.0))
+
+    items = sorted(grouped_net.items(), key=lambda x: x[0], reverse=True)
     max_add_item = max(items, key=lambda x: x[1])
     max_cut_item = min(items, key=lambda x: x[1])
-    max_abs = max((abs(v) for _, v in items), default=1)
 
-    tot_buy = sum(buy_map.values()) if buy_map else sum(v for _, v in items if v > 0)
-    tot_sell = sum(sell_map.values()) if sell_map else sum(abs(v) for _, v in items if v < 0)
+    tot_buy = sum(grouped_buy.values())
+    tot_sell = sum(grouped_sell.values())
     net_val = sum(v for _, v in items)
 
-    above_buys = [(px, v) for px, v in items if px > ltp + tick and v > 0]
-    below_sells = [(px, v) for px, v in items if px < ltp - tick and v < 0]
-
+    above_buys = [(px, v) for px, v in items if px > ltp and v > 0]
+    below_sells = [(px, v) for px, v in items if px < ltp - band_step and v < 0]
     best_above = max(above_buys, key=lambda x: x[1]) if above_buys else (0.0, 0)
     best_below = min(below_sells, key=lambda x: x[1]) if below_sells else (0.0, 0)
 
     trap_info = dict(empty_trap)
     trap_band_px = None
-
     if best_above[1] >= abs(best_below[1]) and best_above[1] > 0:
         t_px, t_vol = best_above
         trap_band_px = t_px
-        stop_lvl = round(t_px + tick * 4, 2)
+        stop_lvl = round(t_px + band_step * 2, 2)
         trap_info = {
             "has_trap": True,
-            "status": f"🔴 BUYERS TRAPPED @ {t_px:.2f}–{t_px + tick:.2f}",
+            "status": f"🔴 BUYERS TRAPPED @ {t_px:.2f}–{t_px + band_step:.2f}",
             "clr": "#f85149",
-            "band": f"{t_px:.2f}–{t_px + tick:.2f}",
+            "band": f"{t_px:.2f}–{t_px + band_step:.2f}",
             "vol_txt": fmt_vol(t_vol),
             "stop_px": stop_lvl,
             "stop_note": f"🛑 TRAP STOP: ₹{stop_lvl:.2f} (Reclaim above breaks bear trap)"
@@ -135,21 +149,25 @@ def build_dex_panel(dom_bucket, buy_map, sell_map, all_tf_dom, ltp, tick):
     elif abs(best_below[1]) > 0:
         t_px, t_vol = best_below
         trap_band_px = t_px
-        stop_lvl = round(max(0.05, t_px - tick * 4), 2)
+        stop_lvl = round(max(0.05, t_px - band_step * 2), 2)
         trap_info = {
             "has_trap": True,
-            "status": f"🟢 SELLERS TRAPPED @ {t_px:.2f}–{t_px + tick:.2f}",
+            "status": f"🟢 SELLERS TRAPPED @ {t_px:.2f}–{t_px + band_step:.2f}",
             "clr": "#10b981",
-            "band": f"{t_px:.2f}–{t_px + tick:.2f}",
+            "band": f"{t_px:.2f}–{t_px + band_step:.2f}",
             "vol_txt": fmt_vol(abs(t_vol)),
             "stop_px": stop_lvl,
             "stop_note": f"🛑 TRAP STOP: ₹{stop_lvl:.2f} (Drop below breaks bull trap)"
         }
 
-    near = [x for x in items if abs(x[0] - ltp) <= tick * 18] or items[:30]
+    near = [x for x in items if abs(x[0] - ltp) <= band_step * 14] or items[:26]
+    max_abs = max((abs(v) for _, v in near[:26]), default=1)
+
     rows = []
-    for px, val in near[:30]:
+    for px, val in near[:26]:
         pct = int(min(100, round((abs(val) / max_abs) * 100)))
+        b_v = grouped_buy.get(px, 0.0)
+        s_v = grouped_sell.get(px, 0.0)
         is_add = (px == max_add_item[0] and val > 0)
         is_cut = (px == max_cut_item[0] and val < 0)
         badge = ""
@@ -157,34 +175,34 @@ def build_dex_panel(dom_bucket, buy_map, sell_map, all_tf_dom, ltp, tick):
             badge = f"MAX {fmt_k(val)} ▲ @ {px:.2f}"
         elif is_cut:
             badge = f"MAX {fmt_k(val)} ▼ @ {px:.2f}"
+        tooltip = f"{px:.2f} - {px + band_step:.2f} | Buy {fmt_vol(b_v)} · Sell {fmt_vol(s_v)} | Delta {fmt_k(val)}"
         rows.append({
             "px": f"{px:.2f}",
             "val": val,
             "txt": fmt_k(val),
+            "tip": tooltip,
+            # OptionStar exact rule: ONLY Left-Red when Delta < 0, ONLY Right-Green when Delta > 0
             "neg_pct": pct if val < 0 else 0,
             "pos_pct": pct if val > 0 else 0,
             "badge": badge,
-            "is_ltp": abs(px - ltp) <= (tick * 0.6),
+            "is_ltp": px <= ltp < (px + band_step),
             "is_add": is_add,
             "is_cut": is_cut,
-            "is_trap": trap_band_px is not None and abs(px - trap_band_px) <= (tick * 0.6),
+            "is_trap": trap_band_px is not None and abs(px - trap_band_px) < 0.01,
         })
 
-    tf_nets = {}
-    for tf_k in ("2m", "5m", "15m", "30m", "60m", "day"):
-        tf_sum = sum(all_tf_dom.get(tf_k, {}).values())
-        tf_nets[tf_k] = fmt_k(tf_sum)
-
+    tf_nets = {tf_k: fmt_k(sum(all_tf_dom.get(tf_k, {}).values())) for tf_k in ("2m", "5m", "15m", "30m", "60m", "day")}
     return {
         "rows": rows,
-        "add": {"px": max_add_item[0], "band": f"{max_add_item[0]:.2f}–{max_add_item[0]+tick:.2f}", "qty": fmt_k(max_add_item[1])},
-        "cut": {"px": max_cut_item[0], "band": f"{max_cut_item[0]:.2f}–{max_cut_item[0]+tick:.2f}", "qty": fmt_k(max_cut_item[1])},
+        "add": {"px": max_add_item[0], "band": f"{max_add_item[0]:.2f}–{max_add_item[0]+band_step:.2f}", "qty": fmt_k(max_add_item[1])},
+        "cut": {"px": max_cut_item[0], "band": f"{max_cut_item[0]:.2f}–{max_cut_item[0]+band_step:.2f}", "qty": fmt_k(max_cut_item[1])},
         "net_txt": fmt_k(net_val),
         "buy_txt": fmt_vol(tot_buy),
         "sell_txt": fmt_vol(tot_sell),
         "trap": trap_info,
         "tf_nets": tf_nets
     }
+
 CSV_CACHE = {"text": ""}
 
 def init_index(idx_name):
@@ -220,8 +238,6 @@ def init_index(idx_name):
         exp_buckets = {}
         for row in reader:
             if row.get("SEM_EXM_EXCH_ID", "").strip() != exch_target:
-                continue
-            if row.get("SEM_INSTRUMENT_NAME", "").strip() != "OPTIDX":
                 continue
             tsym = row.get("SEM_TRADING_SYMBOL", "").strip()
             if not tsym.startswith(sym_prefix):
@@ -262,6 +278,7 @@ def init_index(idx_name):
     except Exception as e:
         with lock:
             state["last_update"] = f"Init Err: {e}"
+
 def seed_selected_strike(cfg, pair, now_ist):
     api = dhan_client["api"]
     study_dt = state.get("study_date", "").strip()
@@ -276,9 +293,13 @@ def seed_selected_strike(cfg, pair, now_ist):
 
     n = min(len(ce_d.get("close", [])), len(pe_d.get("close", [])))
     step_sz = cfg["tick"]
-    ce_dom = {k: {} for k in ("2m", "5m", "15m", "30m", "60m", "day")}
-    pe_dom = {k: {} for k in ("2m", "5m", "15m", "30m", "60m", "day")}
-    ce_buy_vol, ce_sell_vol, pe_buy_vol, pe_sell_vol = {}, {}, {}, {}
+    tfs = ("2m", "5m", "15m", "30m", "60m", "day")
+    ce_dom = {k: {} for k in tfs}
+    pe_dom = {k: {} for k in tfs}
+    ce_buy_tf = {k: {} for k in tfs}
+    ce_sell_tf = {k: {} for k in tfs}
+    pe_buy_tf = {k: {} for k in tfs}
+    pe_sell_tf = {k: {} for k in tfs}
     str_vp = {}
     flow_bars = []
 
@@ -326,9 +347,9 @@ def seed_selected_strike(cfg, pair, now_ist):
         flow_bars.append({"t": ts, "res": res_txt, "clr": res_clr, "ce": fmt_k(ce_del), "pe": fmt_k(pe_del)})
 
         rem = tot_bars - 1 - idx_pos
-        for leg_o, leg_h, leg_l, leg_c, leg_v, leg_del, d_map, b_map, s_map in [
-            (co, ch, cl, cc, cv, ce_del, ce_dom, ce_buy_vol, ce_sell_vol),
-            (po, ph, pl, pc, pv, pe_del, pe_dom, pe_buy_vol, pe_sell_vol),
+        for leg_h, leg_l, leg_v, leg_del, d_map, b_map, s_map in [
+            (ch, cl, cv, ce_del, ce_dom, ce_buy_tf, ce_sell_tf),
+            (ph, pl, pv, pe_del, pe_dom, pe_buy_tf, pe_sell_tf),
         ]:
             lo_b, hi_b = round(leg_l / step_sz) * step_sz, round(leg_h / step_sz) * step_sz
             steps = max(1, int(round((hi_b - lo_b) / step_sz)) + 1)
@@ -337,20 +358,22 @@ def seed_selected_strike(cfg, pair, now_ist):
             sell_share = max(0.0, (leg_v - leg_del) * 0.5) / steps
             for s_i in range(steps):
                 k_px = f"{round(lo_b + s_i * step_sz, 2):.2f}"
-                b_map[k_px] = b_map.get(k_px, 0.0) + buy_share
-                s_map[k_px] = s_map.get(k_px, 0.0) + sell_share
                 d_map["day"][k_px] = d_map["day"].get(k_px, 0) + per_bin
+                b_map["day"][k_px] = b_map["day"].get(k_px, 0.0) + buy_share
+                s_map["day"][k_px] = s_map["day"].get(k_px, 0.0) + sell_share
                 for mins, tf_k in [(2, "2m"), (5, "5m"), (15, "15m"), (30, "30m"), (60, "60m")]:
                     if rem < mins:
                         d_map[tf_k][k_px] = d_map[tf_k].get(k_px, 0) + per_bin
+                        b_map[tf_k][k_px] = b_map[tf_k].get(k_px, 0.0) + buy_share
+                        s_map[tf_k][k_px] = s_map[tf_k].get(k_px, 0.0) + sell_share
 
     with lock:
         state["ce_ltp"], state["pe_ltp"] = ce_ltp, pe_ltp
         state["ce_poc"], state["pe_poc"] = best_ce_poc, best_pe_poc
         state["str_tloc"] = max(str_vp, key=str_vp.get) if str_vp else round(best_ce_poc + best_pe_poc, 2)
         state["ce_dom"], state["pe_dom"] = ce_dom, pe_dom
-        state["ce_buy_vol"], state["ce_sell_vol"] = ce_buy_vol, ce_sell_vol
-        state["pe_buy_vol"], state["pe_sell_vol"] = pe_buy_vol, pe_sell_vol
+        state["ce_buy_tf"], state["ce_sell_tf"] = ce_buy_tf, ce_sell_tf
+        state["pe_buy_tf"], state["pe_sell_tf"] = pe_buy_tf, pe_sell_tf
         state["max_ce_vol"], state["max_pe_vol"] = max_ce_vol, max_pe_vol
         last_flow = flow_bars[-1] if flow_bars else {"res": "NO DATA", "clr": "#64748b"}
         state["dex_summary"] = {
@@ -361,6 +384,7 @@ def seed_selected_strike(cfg, pair, now_ist):
             "flow_bars": flow_bars[-16:]
         }
         state["last_update"] = f"{flow_bars[-1]['t']}:00 IST (STUDY)" if (study_dt and flow_bars) else datetime.now(IST).strftime("%H:%M:%S IST")
+
 def poll_worker():
     while True:
         try:
@@ -419,19 +443,20 @@ def poll_worker():
                             bid_d = cb.get(px, 0) - pb.get(px, 0)
                             ask_d = ca.get(px, 0) - pa.get(px, 0)
                             diff = bid_d - ask_d
-                            if diff != 0:
-                                for tf_k in ("2m", "5m", "15m", "30m", "60m", "day"):
+                            for tf_k in ("2m", "5m", "15m", "30m", "60m", "day"):
+                                if diff != 0:
                                     state[f"{leg}_dom"][tf_k][px] = state[f"{leg}_dom"][tf_k].get(px, 0) + diff
-                            if bid_d > 0:
-                                state[f"{leg}_buy_vol"][px] = state[f"{leg}_buy_vol"].get(px, 0.0) + bid_d
-                            if ask_d > 0:
-                                state[f"{leg}_sell_vol"][px] = state[f"{leg}_sell_vol"].get(px, 0.0) + ask_d
+                                if bid_d > 0:
+                                    state[f"{leg}_buy_tf"][tf_k][px] = state[f"{leg}_buy_tf"][tf_k].get(px, 0.0) + bid_d
+                                if ask_d > 0:
+                                    state[f"{leg}_sell_tf"][tf_k][px] = state[f"{leg}_sell_tf"][tf_k].get(px, 0.0) + ask_d
                     prev_books[f"{leg}_bid"], prev_books[f"{leg}_ask"] = cb, ca
 
                 state["last_update"] = datetime.now(IST).strftime("%H:%M:%S IST")
         except Exception:
             pass
         time.sleep(1.0)
+
 @app.route("/")
 def index():
     return render_template_string(HTML_PAGE)
@@ -483,13 +508,15 @@ def update_cfg():
 
 @app.route("/api/state")
 def get_state():
-    win = request.args.get("win", "day")
-    if win not in ("2m", "5m", "15m", "30m", "60m", "day"):
-        win = "day"
+    dex_win = request.args.get("win", "15m")
+    if dex_win not in ("2m", "5m", "15m", "30m", "60m", "day"):
+        dex_win = "15m"
     with lock:
         cfg = INDEX_CFG[state["index"]]
-        ce_panel = build_dex_panel(state["ce_dom"][win], state["ce_buy_vol"], state["ce_sell_vol"], state["ce_dom"], state["ce_ltp"], cfg["tick"])
-        pe_panel = build_dex_panel(state["pe_dom"][win], state["pe_buy_vol"], state["pe_sell_vol"], state["pe_dom"], state["pe_ltp"], cfg["tick"])
+        ce_dom_full = build_dex_panel(state["ce_dom"]["day"], state["ce_buy_tf"]["day"], state["ce_sell_tf"]["day"], state["ce_dom"], state["ce_ltp"], cfg["tick"])
+        pe_dom_full = build_dex_panel(state["pe_dom"]["day"], state["pe_buy_tf"]["day"], state["pe_sell_tf"]["day"], state["pe_dom"], state["pe_ltp"], cfg["tick"])
+        ce_dex_15m  = build_dex_panel(state["ce_dom"][dex_win], state["ce_buy_tf"][dex_win], state["ce_sell_tf"][dex_win], state["ce_dom"], state["ce_ltp"], cfg["tick"])
+        pe_dex_15m  = build_dex_panel(state["pe_dom"][dex_win], state["pe_buy_tf"][dex_win], state["pe_sell_tf"][dex_win], state["pe_dom"], state["pe_ltp"], cfg["tick"])
         return jsonify({
             "index": state["index"],
             "spot": state["spot"],
@@ -504,10 +531,13 @@ def get_state():
             "ce_poc": state["ce_poc"],
             "pe_poc": state["pe_poc"],
             "str_tloc": state["str_tloc"],
-            "ce_panel": ce_panel,
-            "pe_panel": pe_panel,
+            "ce_dom_full": ce_dom_full,
+            "pe_dom_full": pe_dom_full,
+            "ce_panel": ce_dex_15m,
+            "pe_panel": pe_dex_15m,
             "dex": state["dex_summary"],
         })
+
 HTML_PAGE = """<!DOCTYPE html>
 <html>
 <head>
@@ -529,15 +559,17 @@ HTML_PAGE = """<!DOCTYPE html>
   .main-grid { display:grid; grid-template-columns:360px 1fr; gap:14px; padding:0 14px 14px; }
   .dom-box { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
   table.dom-tbl { width:100%; border-collapse:collapse; background:#fff; font-size:11px; }
-  table.dom-tbl th, table.dom-tbl td { border:1px solid #0f172a; padding:5px 4px; text-align:center; font-weight:700; }
-  .bg-add { background:#22c55e; color:#000; }
-  .bg-cut { background:#f97316; color:#000; }
-  .bg-pe-add { background:#ef4444; color:#fff; }
+  table.dom-tbl th, table.dom-tbl td { border:1px solid #0f172a; padding:5px 4px; text-align:center; font-weight:700; white-space:pre-line; }
+  .bg-ce-add { background:#16a34a; color:#fff; }
+  .bg-ce-cut { background:#f59e0b; color:#000; }
+  .bg-pe-add { background:#dc2626; color:#fff; }
+  .bg-pe-cut { background:#f59e0b; color:#000; }
   .dex-wrap { display:grid; grid-template-columns:1fr 1fr; gap:10px; background:#0b0f17; color:#f8fafc; padding:10px; border-radius:8px; }
   .dex-col { background:#111827; border:1px solid #1f2937; border-radius:6px; padding:8px; display:flex; flex-direction:column; justify-content:space-between; }
   .dex-hdr { font-size:11px; border-bottom:1px solid #1f2937; padding-bottom:6px; margin-bottom:6px; line-height:1.45; }
   .trap-top { background:#1e293b; border-left:3px solid #f85149; padding:4px 6px; border-radius:3px; margin-top:5px; font-size:11px; font-weight:700; }
-  .ladder-row { display:grid; grid-template-columns:1fr 56px 1fr 62px; align-items:center; font-size:11px; height:19px; border-bottom:1px solid #1e293b44; padding:0 2px; gap:2px; }
+  .ladder-row { display:grid; grid-template-columns:1fr 56px 1fr 62px; align-items:center; font-size:11px; height:19px; border-bottom:1px solid #1e293b44; padding:0 2px; gap:2px; cursor:pointer; }
+  .ladder-row:hover { background:#1e293b99; }
   .side-left { display:flex; justify-content:flex-end; align-items:center; background:#1e293b66; height:13px; border-radius:2px 0 0 2px; overflow:hidden; position:relative; }
   .side-right { display:flex; justify-content:flex-start; align-items:center; background:#1e293b66; height:13px; border-radius:0 2px 2px 0; overflow:hidden; position:relative; }
   .bar-fill-neg { background:#ef4444; height:100%; }
@@ -555,6 +587,7 @@ HTML_PAGE = """<!DOCTYPE html>
   .flow-pill { font-size:10px; font-weight:700; padding:2px 6px; border-radius:3px; color:#000; }
 </style>
 </head>
+
 <body>
 <div class="topbar">
   <div class="brand">
@@ -568,7 +601,7 @@ HTML_PAGE = """<!DOCTYPE html>
     <select id="idxSel" onchange="pushCfg()"><option value="NIFTY">NIFTY</option><option value="SENSEX">SENSEX</option></select>
     <select id="expSel" onchange="pushCfg()"></select>
     <select id="stSel" onchange="pushCfg()"></select>
-    <select id="winSel"><option value="day" selected>FULL DAY DOM</option><option value="60m">60-MIN</option><option value="30m">30-MIN</option><option value="15m">15-MIN</option><option value="5m">5-MIN</option><option value="2m">2-MIN</option></select>
+    <select id="winSel"><option value="15m" selected>15-MIN DEX</option><option value="5m">5-MIN DEX</option><option value="2m">2-MIN DEX</option><option value="30m">30-MIN DEX</option><option value="60m">60-MIN DEX</option><option value="day">FULL DAY DEX</option></select>
     <input id="dtIn" type="date" onchange="pushCfg()">
     <span class="live-badge">LIVE</span>
     <span id="updTxt" style="font-weight:700;color:#2563eb;">--:--:--</span>
@@ -597,14 +630,14 @@ HTML_PAGE = """<!DOCTYPE html>
   <div>
     <div class="dom-box">
       <table class="dom-tbl">
-        <tr><th colspan="2">DOM Values - CE</th></tr>
+        <tr><th colspan="2">FULL DAY DOM - CE</th></tr>
         <tr><td>Max Add (SB)</td><td>Max Cut (SC)</td></tr>
-        <tr><td class="bg-add" id="ceAddCell">0.00</td><td class="bg-cut" id="ceCutCell">0.00</td></tr>
+        <tr><td class="bg-ce-add" id="ceAddCell">0.00</td><td class="bg-ce-cut" id="ceCutCell">0.00</td></tr>
       </table>
       <table class="dom-tbl">
-        <tr><th colspan="2">DOM Values - PE</th></tr>
+        <tr><th colspan="2">FULL DAY DOM - PE</th></tr>
         <tr><td>Max Add (SB)</td><td>Max Cut (SC)</td></tr>
-        <tr><td class="bg-pe-add" id="peAddCell">0.00</td><td class="bg-cut" id="peCutCell">0.00</td></tr>
+        <tr><td class="bg-pe-add" id="peAddCell">0.00</td><td class="bg-pe-cut" id="peCutCell">0.00</td></tr>
       </table>
     </div>
     <div style="margin-top:10px;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:8px;font-size:11px;">
@@ -618,6 +651,7 @@ HTML_PAGE = """<!DOCTYPE html>
     <div class="dex-col" id="peBox"></div>
   </div>
 </div>
+
 <script>
 async function saveToken(){
   const t = document.getElementById('tokIn').value;
@@ -638,7 +672,7 @@ function renderDexCol(elId, title, accent, p){
     const cls = r.is_ltp ? 'ladder-row ltp-row' : (r.is_trap ? 'ladder-row trap-row' : 'ladder-row');
     const tag = r.is_trap ? ' TRAP' : '';
     const inlineBadge = r.is_add ? `<span class="max-tag-add">${r.badge}</span>` : (r.is_cut ? `<span class="max-tag-cut">${r.badge}</span>` : '');
-    return `<div class="${cls}">
+    return `<div class="${cls}" title="${r.tip}">
       <div class="side-left">${r.is_cut ? inlineBadge : ''}<div class="bar-fill-neg" style="width:${r.neg_pct}%"></div></div>
       <div class="px-mid">${r.px}</div>
       <div class="side-right"><div class="bar-fill-pos" style="width:${r.pos_pct}%"></div>${r.is_add ? inlineBadge : ''}</div>
@@ -686,10 +720,12 @@ async function poll(){
     document.getElementById('ceLtpVal').innerText = `LTP: ₹${d.ce_ltp.toFixed(2)}`;
     document.getElementById('peLtpVal').innerText = `LTP: ₹${d.pe_ltp.toFixed(2)}`;
     document.getElementById('tlocVal').innerText = d.str_tloc.toFixed(2);
-    document.getElementById('ceAddCell').innerText = `${d.ce_panel.add.px.toFixed(2)} (SB ${d.ce_panel.add.qty})`;
-    document.getElementById('ceCutCell').innerText = `${d.ce_panel.cut.px.toFixed(2)} (SC ${d.ce_panel.cut.qty})`;
-    document.getElementById('peAddCell').innerText = `${d.pe_panel.add.px.toFixed(2)} (SB ${d.pe_panel.add.qty})`;
-    document.getElementById('peCutCell').innerText = `${d.pe_panel.cut.px.toFixed(2)} (SC ${d.pe_panel.cut.qty})`;
+
+    document.getElementById('ceAddCell').innerText = `${d.ce_dom_full.add.px.toFixed(2)}\n(SB ${d.ce_dom_full.add.qty})`;
+    document.getElementById('ceCutCell').innerText = `${d.ce_dom_full.cut.px.toFixed(2)}\n(SC ${d.ce_dom_full.cut.qty})`;
+    document.getElementById('peAddCell').innerText = `${d.pe_dom_full.add.px.toFixed(2)}\n(SB ${d.pe_dom_full.add.qty})`;
+    document.getElementById('peCutCell').innerText = `${d.pe_dom_full.cut.px.toFixed(2)}\n(SC ${d.pe_dom_full.cut.qty})`;
+
     document.getElementById('dexResVal').innerText = `RESULT: ${d.dex.result}`;
     document.getElementById('dexResVal').style.color = d.dex.clr || '#0f172a';
 
@@ -718,3 +754,4 @@ threading.Thread(target=poll_worker, daemon=True).start()
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port, debug=False)
+
