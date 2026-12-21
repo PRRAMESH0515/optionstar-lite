@@ -1024,14 +1024,14 @@ HTML_PAGE = """<!DOCTYPE html>
   .pa-bar { display:grid; grid-template-columns:1.4fr 1.1fr 1.1fr; gap:8px; padding:6px 12px; }
   .pa-card { background:#111827; border:1px solid #1e293b; border-radius:6px; padding:6px 10px; }
   .pa-main { font-size:13px; font-weight:900; margin-top:2px; }
-  .os-workspace { display:grid; grid-template-columns:1.1fr 1fr; gap:10px; padding:0 12px 10px; }
-  .chart-wrap { background:#111827; border:1px solid #1f2937; border-radius:8px; padding:8px; display:flex; flex-direction:column; justify-content:space-between; }
+  .os-workspace { display:grid; grid-template-columns:minmax(0, 1.1fr) minmax(0, 1fr); gap:10px; padding:0 12px 10px; }
+  .chart-wrap { min-width:0; background:#111827; border:1px solid #1f2937; border-radius:8px; padding:8px; display:flex; flex-direction:column; justify-content:space-between; }
   .chart-wrap.popped { position:fixed; inset:10px; z-index:9999; box-shadow:0 0 40px #000000cc; border:2px solid #3b82f6; }
   .chart-wrap.popped #paChart { height: calc(100vh - 135px) !important; }
   .dom-float-grid { display:grid; grid-template-columns:repeat(4, 1fr); gap:6px; margin-top:8px; }
   .dom-box-item { padding:5px 6px; border-radius:5px; font-size:11px; font-weight:900; text-align:center; color:#fff; }
 
-  .dex-grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .dex-grid { min-width:0; display:grid; grid-template-columns:minmax(0, 1fr) minmax(0, 1fr); gap:8px; }
   .dex-panel { background:#0b0f17; border:1px solid #1f2937; border-radius:8px; display:flex; flex-direction:column; overflow:hidden; color:#f8fafc; }
   .dex-top { padding:7px 9px; background:#161e2e; border-bottom:1px solid #1f2937; }
   .dex-title-row { display:flex; justify-content:space-between; font-size:12px; font-weight:900; }
