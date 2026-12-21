@@ -656,121 +656,121 @@ HTML_PAGE = """<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
-<title>OptionStar-Lite · Decoded DEX, DOM & TRAP Prototype</title>
+<title>OptionStar-Lite · Clean Pro Terminal</title>
 <style>
-  body { margin:0; font-family:'Segoe UI',Arial,sans-serif; background:#f8fafc; color:#0f172a; }
-  .topbar { display:flex; align-items:center; justify-content:space-between; background:#ffffff; border-bottom:1px solid #cbd5e1; padding:8px 14px; font-size:12px; }
-  .brand { font-weight:700; font-size:14px; display:flex; align-items:center; gap:8px; }
-  .spot-pill { background:#fef08a; border:1px solid #eab308; padding:2px 8px; border-radius:4px; font-weight:700; }
-  .controls { display:flex; align-items:center; gap:6px; }
-  input, select, button { padding:4px 8px; border:1px solid #cbd5e1; border-radius:4px; font-size:12px; }
-  .btn-green { background:#16a34a; color:#fff; border:none; font-weight:600; cursor:pointer; }
-  .live-badge { background:#2563eb; color:#fff; padding:3px 8px; border-radius:4px; font-weight:700; }
-  .summary-row { display:grid; grid-template-columns:1fr 1fr 1fr; gap:12px; padding:10px 14px; }
-  .card { background:#fff; border:1px solid #cbd5e1; border-radius:6px; padding:8px; text-align:center; }
-  .card-title { font-size:10px; color:#64748b; font-weight:700; text-transform:uppercase; }
-  .card-val { font-size:18px; font-weight:800; margin:3px 0; }
-  .main-grid { display:grid; grid-template-columns:360px 1fr; gap:14px; padding:0 14px 14px; }
-  .dom-box { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
-  table.dom-tbl { width:100%; border-collapse:collapse; background:#fff; font-size:11px; }
-  table.dom-tbl th, table.dom-tbl td { border:1px solid #0f172a; padding:5px 4px; text-align:center; font-weight:700; white-space:pre-line; }
-  .bg-ce-add { background:#16a34a; color:#fff; }
-  .bg-ce-cut { background:#f59e0b; color:#000; }
-  .bg-pe-add { background:#dc2626; color:#fff; }
-  .bg-pe-cut { background:#f59e0b; color:#000; }
-  .dex-wrap { display:grid; grid-template-columns:1fr 1fr; gap:10px; background:#0b0f17; color:#f8fafc; padding:10px; border-radius:8px; }
-  .dex-col { background:#111827; border:1px solid #1f2937; border-radius:6px; padding:8px; display:flex; flex-direction:column; justify-content:space-between; }
-  .dex-hdr { font-size:11px; border-bottom:1px solid #1f2937; padding-bottom:6px; margin-bottom:6px; line-height:1.45; }
+  * { box-sizing: border-box; }
+  body { margin:0; font-family:'Segoe UI',Inter,Arial,sans-serif; background:#0b0f17; color:#f1f5f9; height:100vh; display:flex; flex-direction:column; overflow:hidden; }
   @keyframes blinkPulse {
-    0%, 100% { opacity: 1; filter: brightness(1.25); box-shadow: 0 0 8px #facc15; }
-    50%      { opacity: 0.35; filter: brightness(0.85); box-shadow: none; }
+    0%, 100% { background:#facc15 !important; color:#000 !important; box-shadow:0 0 10px #facc15; }
+    50%      { background:#fef08a !important; color:#000 !important; box-shadow:none; }
   }
-  .blink-hit { animation: blinkPulse 0.8s infinite; background: #facc15 !important; color: #000 !important; font-weight: 900 !important; }
-  .trap-top { background:#1e293b; border-left:4px solid #f85149; padding:5px 8px; border-radius:4px; margin-top:6px; font-size:12px; font-weight:800; }
-  .ladder-row { display:grid; grid-template-columns:1fr 64px 1fr 74px; align-items:center; font-size:12px; height:24px; border-bottom:1px solid #1e293b55; padding:0 3px; gap:3px; cursor:pointer; }
-  .ladder-row:hover { background:#1e293b99; }
-  .side-left { display:flex; justify-content:flex-end; align-items:center; background:#1e293b66; height:17px; border-radius:2px 0 0 2px; overflow:visible; position:relative; }
-  .side-right { display:flex; justify-content:flex-start; align-items:center; background:#1e293b66; height:17px; border-radius:0 2px 2px 0; overflow:visible; position:relative; }
-  .bar-fill-neg { background:#ef4444; height:100%; }
-  .bar-fill-pos { background:#10b981; height:100%; }
-  .px-mid { text-align:center; font-size:12px; font-weight:800; color:#e2e8f0; border-left:1px solid #334155; border-right:1px solid #334155; }
-  .max-tag-add { background:#059669; color:#fff; font-size:11px; font-weight:900; padding:1px 6px; border-radius:3px; white-space:nowrap; z-index:2; }
-  .max-tag-cut { background:#dc2626; color:#fff; font-size:11px; font-weight:900; padding:1px 6px; border-radius:3px; white-space:nowrap; z-index:2; }
-  .ltp-row { background:#eab308 !important; color:#000 !important; font-weight:900; border-radius:3px; }
-  .ltp-row .px-mid { color:#000 !important; font-size:13px; }
-  .trap-row { background:#7f1d1d77; border:1px dashed #f85149; }
-  .trap-bottom { margin-top:6px; background:#1e1b24; border:1.5px solid #ef4444; color:#fca5a5; padding:6px 8px; border-radius:4px; font-size:12px; font-weight:800; }
-  .tf-strip { display:grid; grid-template-columns:repeat(6, 1fr); gap:3px; margin-top:6px; text-align:center; font-size:9px; }
-  .tf-box { background:#1e293b; padding:3px 2px; border-radius:3px; }
-  .flow-strip { display:flex; gap:4px; flex-wrap:wrap; margin-top:6px; }
-  .flow-pill { font-size:10px; font-weight:700; padding:2px 6px; border-radius:3px; color:#000; }
+  .blink-hit { animation: blinkPulse 0.75s infinite; font-weight:900 !important; }
+
+  .topbar { display:flex; align-items:center; justify-content:space-between; background:#111827; border-bottom:1px solid #1f2937; padding:6px 12px; font-size:12px; flex-shrink:0; }
+  .brand { display:flex; align-items:center; gap:8px; font-weight:800; font-size:14px; color:#38bdf8; }
+  .spot-pill { background:#facc15; color:#000; padding:2px 8px; border-radius:4px; font-weight:900; font-size:12px; }
+  .controls { display:flex; align-items:center; gap:5px; }
+  input, select, button { background:#1e293b; color:#f8fafc; border:1px solid #334155; padding:4px 7px; border-radius:4px; font-size:12px; font-weight:600; }
+  .btn-go { background:#10b981; color:#000; border:none; font-weight:800; cursor:pointer; }
+  .btn-go:hover { background:#34d399; }
+  .live-tag { background:#2563eb; color:#fff; padding:3px 7px; border-radius:4px; font-weight:800; font-size:11px; }
+
+  .kpi-strip { display:grid; grid-template-columns:1fr 1fr 1fr 1.25fr 1.25fr; gap:8px; padding:6px 12px; background:#0f172a; border-bottom:1px solid #1e293b; flex-shrink:0; }
+  .kpi { background:#111827; border:1px solid #1e293b; border-radius:6px; padding:5px 10px; display:flex; flex-direction:column; justify-content:center; }
+  .kpi-lbl { font-size:10px; color:#94a3b8; font-weight:700; letter-spacing:0.5px; text-transform:uppercase; }
+  .kpi-row { display:flex; align-items:baseline; justify-content:space-between; margin-top:2px; }
+  .kpi-num { font-size:18px; font-weight:900; }
+  .kpi-sub { font-size:11px; font-weight:700; color:#cbd5e1; }
+  .dom-pills { display:grid; grid-template-columns:1fr 1fr; gap:4px; margin-top:3px; }
+  .dom-pill { padding:3px 6px; border-radius:4px; font-size:11px; font-weight:800; text-align:center; }
+
+  .dex-grid { flex:1; display:grid; grid-template-columns:1fr 1fr; gap:10px; padding:8px 12px; min-height:0; }
+  .dex-panel { background:#111827; border:1px solid #1f2937; border-radius:8px; display:flex; flex-direction:column; min-height:0; overflow:hidden; }
+  .dex-top { padding:7px 10px; background:#161e2e; border-bottom:1px solid #1f2937; flex-shrink:0; }
+  .dex-title-row { display:flex; justify-content:space-between; align-items:center; font-size:13px; font-weight:900; }
+  .dex-meta { display:flex; justify-content:space-between; font-size:11px; color:#94a3b8; margin-top:2px; font-weight:600; }
+  .trap-banner { margin-top:5px; padding:4px 8px; border-radius:4px; font-size:11px; font-weight:800; background:#1e293b; display:flex; justify-content:space-between; }
+
+  .ladder-scroll { flex:1; overflow-y:auto; padding:3px 6px; }
+  .l-row { display:grid; grid-template-columns:1fr 62px 1fr 56px; align-items:center; height:22px; border-bottom:1px solid #1e293b33; gap:3px; }
+  .l-left { display:flex; justify-content:flex-end; align-items:center; height:15px; background:#1e293b44; border-radius:2px 0 0 2px; position:relative; }
+  .l-right { display:flex; justify-content:flex-start; align-items:center; height:15px; background:#1e293b44; border-radius:0 2px 2px 0; position:relative; }
+  .bar-neg { background:#ef4444; height:100%; border-radius:2px 0 0 2px; }
+  .bar-pos { background:#10b981; height:100%; border-radius:0 2px 2px 0; }
+  .l-px { text-align:center; font-size:12px; font-weight:800; color:#e2e8f0; border-left:1px solid #334155; border-right:1px solid #334155; }
+  .l-val { text-align:right; font-size:11px; font-weight:700; color:#94a3b8; }
+  .tag-buy { background:#059669; color:#fff; font-size:10px; font-weight:900; padding:1px 5px; border-radius:3px; white-space:nowrap; z-index:2; }
+  .tag-sell { background:#dc2626; color:#fff; font-size:10px; font-weight:900; padding:1px 5px; border-radius:3px; white-space:nowrap; z-index:2; }
+  .row-ltp { background:#facc15 !important; color:#000 !important; border-radius:3px; }
+  .row-ltp .l-px, .row-ltp .l-val { color:#000 !important; font-weight:900; }
+  .row-trap { background:#7f1d1d55; border:1px dashed #ef4444; }
+
+  .dex-foot { padding:6px 10px; background:#161e2e; border-top:1px solid #1f2937; flex-shrink:0; }
+  .stop-bar { font-size:12px; font-weight:900; padding:4px 8px; border-radius:4px; text-align:center; margin-bottom:5px; }
+  .tf-row { display:grid; grid-template-columns:repeat(6, 1fr); gap:4px; text-align:center; }
+  .tf-pill { padding:3px 2px; border-radius:4px; font-size:10px; font-weight:800; }
+
+  .flow-bar { display:flex; align-items:center; gap:5px; padding:4px 12px; background:#111827; border-top:1px solid #1f2937; font-size:11px; overflow-x:auto; white-space:nowrap; flex-shrink:0; }
+  .f-chip { padding:2px 6px; border-radius:3px; font-weight:800; color:#000; font-size:10px; }
 </style>
 </head>
-
 <body>
 <div class="topbar">
   <div class="brand">
     <span>OptionStar-Lite</span>
-    <span class="spot-pill" id="spotTxt">NIFTY Spot: 0.00</span>
-    <span id="atmTxt" style="color:#475569;">ATM: 0 | Sel: 0</span>
+    <span class="spot-pill" id="spotTxt">NIFTY 0.00</span>
+    <span id="atmTxt" style="color:#94a3b8;font-size:12px;">ATM: 0</span>
   </div>
   <div class="controls">
-    <input id="tokIn" type="password" placeholder="Paste Daily Dhan Token..." style="width:160px;">
-    <button class="btn-green" onclick="saveToken()">Update Token & Connect</button>
+    <input id="tokIn" type="password" placeholder="Paste Dhan Token..." style="width:145px;">
+    <button class="btn-go" onclick="saveToken()">Connect</button>
     <select id="idxSel" onchange="pushCfg()"><option value="NIFTY">NIFTY</option><option value="SENSEX">SENSEX</option></select>
     <select id="expSel" onchange="pushCfg()"></select>
     <select id="stSel" onchange="pushCfg()"></select>
-    <select id="winSel"><option value="15m" selected>15-MIN DEX</option><option value="5m">5-MIN DEX</option><option value="2m">2-MIN DEX</option><option value="30m">30-MIN DEX</option><option value="60m">60-MIN DEX</option><option value="day">FULL DAY DEX</option></select>
-    <input id="dtIn" type="date" onchange="pushCfg()">
-    <span class="live-badge">LIVE</span>
-    <span id="updTxt" style="font-weight:700;color:#2563eb;">--:--:--</span>
+    <select id="winSel"><option value="15m" selected>15m DEX</option><option value="5m">5m DEX</option><option value="2m">2m DEX</option><option value="30m">30m DEX</option><option value="60m">60m DEX</option><option value="day">Day DEX</option></select>
+    <input id="dtIn" type="date" onchange="pushCfg()" title="Leave blank for Live Market">
+    <span class="live-tag" id="updTxt">OFFLINE</span>
   </div>
 </div>
 
-<div class="summary-row">
-  <div class="card">
-    <div class="card-title">CALL POC</div>
-    <div class="card-val" style="color:#16a34a;" id="cePocVal">0.00</div>
-    <div style="font-size:11px;color:#16a34a;font-weight:700;" id="ceLtpVal">LTP: ₹0.00</div>
+<div class="kpi-strip">
+  <div class="kpi">
+    <div class="kpi-lbl">CALL POC · LTP</div>
+    <div class="kpi-row"><span class="kpi-num" style="color:#10b981;" id="cePocVal">0.00</span><span class="kpi-sub" id="ceLtpVal">₹0.00</span></div>
   </div>
-  <div class="card">
-    <div class="card-title">PUT POC</div>
-    <div class="card-val" style="color:#dc2626;" id="pePocVal">0.00</div>
-    <div style="font-size:11px;color:#dc2626;font-weight:700;" id="peLtpVal">LTP: ₹0.00</div>
+  <div class="kpi">
+    <div class="kpi-lbl">PUT POC · LTP</div>
+    <div class="kpi-row"><span class="kpi-num" style="color:#ef4444;" id="pePocVal">0.00</span><span class="kpi-sub" id="peLtpVal">₹0.00</span></div>
   </div>
-  <div class="card">
-    <div class="card-title">STRADDLE TLOC</div>
-    <div class="card-val" style="color:#d97706;" id="tlocVal">0.00</div>
-    <div style="font-size:11px;font-weight:700;" id="dexResVal">FLOW: WAITING</div>
+  <div class="kpi">
+    <div class="kpi-lbl">STRADDLE TLOC · FLOW</div>
+    <div class="kpi-row"><span class="kpi-num" style="color:#facc15;" id="tlocVal">0.00</span><span class="kpi-sub" id="dexResVal">WAIT</span></div>
   </div>
-</div>
-
-<div class="main-grid">
-  <div>
-    <div class="dom-box">
-      <table class="dom-tbl">
-        <tr><th colspan="2">FULL DAY DOM - CE</th></tr>
-        <tr><td>Max Add (SB)</td><td>Max Cut (SC)</td></tr>
-        <tr><td class="bg-ce-add" id="ceAddCell">0.00</td><td class="bg-ce-cut" id="ceCutCell">0.00</td></tr>
-      </table>
-      <table class="dom-tbl">
-        <tr><th colspan="2">FULL DAY DOM - PE</th></tr>
-        <tr><td>Max Add (SB)</td><td>Max Cut (SC)</td></tr>
-        <tr><td class="bg-pe-add" id="peAddCell">0.00</td><td class="bg-pe-cut" id="peCutCell">0.00</td></tr>
-      </table>
-    </div>
-    <div style="margin-top:10px;background:#fff;border:1px solid #cbd5e1;border-radius:6px;padding:8px;font-size:11px;">
-      <b>Decoded OptionStar DEX Flow (Last 16 Bars):</b>
-      <div class="flow-strip" id="flowStrip"></div>
+  <div class="kpi">
+    <div class="kpi-lbl">FULL DAY DOM · CALL (CE)</div>
+    <div class="dom-pills">
+      <div class="dom-pill" style="background:#059669;color:#fff;" id="ceAddCell">ADD 0.00</div>
+      <div class="dom-pill" style="background:#d97706;color:#000;" id="ceCutCell">CUT 0.00</div>
     </div>
   </div>
-
-  <div class="dex-wrap">
-    <div class="dex-col" id="ceBox"></div>
-    <div class="dex-col" id="peBox"></div>
+  <div class="kpi">
+    <div class="kpi-lbl">FULL DAY DOM · PUT (PE)</div>
+    <div class="dom-pills">
+      <div class="dom-pill" style="background:#dc2626;color:#fff;" id="peAddCell">ADD 0.00</div>
+      <div class="dom-pill" style="background:#d97706;color:#000;" id="peCutCell">CUT 0.00</div>
+    </div>
   </div>
 </div>
 
+<div class="dex-grid">
+  <div class="dex-panel" id="ceBox"></div>
+  <div class="dex-panel" id="peBox"></div>
+</div>
+
+<div class="flow-bar">
+  <span style="color:#94a3b8;font-weight:800;">FLOW:</span>
+  <div id="flowStrip" style="display:flex;gap:4px;"></div>
+</div>
 <script>
 async function saveToken(){
   const t = document.getElementById('tokIn').value;
@@ -788,26 +788,22 @@ function renderDexCol(elId, title, accent, p){
   const el = document.getElementById(elId);
   if (!p) return;
 
-  let hitKeyZone = false;
   const rowsHtml = (p.rows || []).map(r => {
-    const isZoneTouch = r.is_ltp && (r.is_trap || r.is_add || r.is_cut);
-    if (isZoneTouch) hitKeyZone = true;
+    const isHit = r.is_ltp && (r.is_trap || r.is_add || r.is_cut);
+    let cls = 'l-row';
+    if (isHit) cls += ' row-ltp blink-hit';
+    else if (r.is_ltp) cls += ' row-ltp';
+    else if (r.is_trap) cls += ' row-trap';
 
-    let cls = 'ladder-row';
-    if (isZoneTouch) cls += ' ltp-row blink-hit';
-    else if (r.is_ltp) cls += ' ltp-row';
-    else if (r.is_trap) cls += ' trap-row';
-
-    const tag = r.is_trap ? ' TRAP' : '';
-    const inlineBadge = r.is_add
-      ? `<span class="max-tag-add ${r.is_ltp ? 'blink-hit' : ''}">${r.badge}</span>`
-      : (r.is_cut ? `<span class="max-tag-cut ${r.is_ltp ? 'blink-hit' : ''}">${r.badge}</span>` : '');
+    const badge = r.is_add
+      ? `<span class="tag-buy ${r.is_ltp ? 'blink-hit' : ''}">MAX ${r.txt} ▲</span>`
+      : (r.is_cut ? `<span class="tag-sell ${r.is_ltp ? 'blink-hit' : ''}">MAX ${r.txt} ▼</span>` : '');
 
     return `<div class="${cls}" title="${r.tip}">
-      <div class="side-left">${r.is_cut ? inlineBadge : ''}<div class="bar-fill-neg" style="width:${r.neg_pct}%"></div></div>
-      <div class="px-mid">${r.px}</div>
-      <div class="side-right"><div class="bar-fill-pos" style="width:${r.pos_pct}%"></div>${r.is_add ? inlineBadge : ''}</div>
-      <span style="text-align:right;font-size:11px;font-weight:700;">${r.txt}${tag}</span>
+      <div class="l-left">${r.is_cut ? badge : ''}<div class="bar-neg" style="width:${r.neg_pct}%"></div></div>
+      <div class="l-px">${r.px}</div>
+      <div class="l-right"><div class="bar-pos" style="width:${r.pos_pct}%"></div>${r.is_add ? badge : ''}</div>
+      <div class="l-val">${r.is_trap ? 'TRAP' : r.txt}</div>
     </div>`;
   }).join('');
 
@@ -815,62 +811,56 @@ function renderDexCol(elId, title, accent, p){
     const valStr = (p.tf_nets||{})[k] || '+0';
     const isNeg = valStr.startsWith('-');
     const isZero = valStr === '+0' || valStr === '0';
-    const bg = isZero ? '#1e293b' : (isNeg ? '#7f1d1d' : '#065f46');
-    const clr = isZero ? '#94a3b8' : (isNeg ? '#fca5a5' : '#6ee7b7');
-    return `<div class="tf-box" style="background:${bg};border:1px solid ${clr};">
-      <div style="color:#e2e8f0;font-weight:700;">${k.toUpperCase()}</div>
-      <div style="font-weight:900;font-size:11px;color:${clr};">${valStr}</div>
-    </div>`;
+    const bg = isZero ? '#1e293b' : (isNeg ? '#991b1b' : '#065f46');
+    const clr = isZero ? '#94a3b8' : '#ffffff';
+    return `<div class="tf-pill" style="background:${bg};color:${clr};">${k.toUpperCase()}: ${valStr}</div>`;
   }).join('');
 
-
-  const trapTopCls = (p.rows || []).some(r => r.is_ltp && r.is_trap) ? 'trap-top blink-hit' : 'trap-top';
+  const trapHit = (p.rows || []).some(r => r.is_ltp && r.is_trap);
+  const stopBg = p.trap.clr === '#10b981' ? '#065f46' : '#7f1d1d';
 
   el.innerHTML = `
-    <div>
-      <div class="dex-hdr">
-        <div style="display:flex;justify-content:space-between;font-weight:800;font-size:13px;color:${accent};">
-          <span>${title}</span><span>Net ${p.net_txt}</span>
-        </div>
-        <div style="color:#cbd5e1;font-size:11px;">Buy ${p.buy_txt} · Sell ${p.sell_txt}</div>
-        <div style="color:#10b981;font-size:11px;font-weight:800;">▲ most bought ${p.add.band} (${p.add.qty})</div>
-        <div style="color:#f85149;font-size:11px;font-weight:800;">▼ most sold ${p.cut.band} (${p.cut.qty})</div>
-        <div class="${trapTopCls}" style="border-left-color:${p.trap.clr};color:${p.trap.clr};">
-          ${p.trap.status} · Vol: ${p.trap.vol_txt}
-        </div>
+    <div class="dex-top">
+      <div class="dex-title-row">
+        <span style="color:${accent};">${title}</span>
+        <span>Net <b style="color:${p.net_txt.startsWith('-')?'#f87171':'#34d399'};">${p.net_txt}</b> · Buy ${p.buy_txt} / Sell ${p.sell_txt}</span>
       </div>
-      ${rowsHtml}
+      <div class="dex-meta">
+        <span style="color:#34d399;">▲ Max Buy: ${p.add.band} (${p.add.qty})</span>
+        <span style="color:#f87171;">▼ Max Sell: ${p.cut.band} (${p.cut.qty})</span>
+      </div>
+      <div class="trap-banner ${trapHit ? 'blink-hit' : ''}" style="color:${p.trap.clr};border-left:3px solid ${p.trap.clr};">
+        <span>${p.trap.status}</span><span>Vol: ${p.trap.vol_txt}</span>
+      </div>
     </div>
-    <div>
-      <div class="trap-bottom" style="border-color:${p.trap.clr};color:${p.trap.clr};">
-        ${p.trap.stop_note}
-      </div>
-      <div class="tf-strip">${tfs}</div>
+    <div class="ladder-scroll">${rowsHtml}</div>
+    <div class="dex-foot">
+      <div class="stop-bar" style="background:${stopBg};color:#fff;">${p.trap.stop_note}</div>
+      <div class="tf-row">${tfs}</div>
     </div>`;
 }
-
 
 async function poll(){
   try {
     const win = document.getElementById('winSel').value;
     const r = await fetch('/api/state?win=' + win);
     const d = await r.json();
-    document.getElementById('spotTxt').innerText = `${d.index} Spot: ${d.spot.toFixed(2)}`;
-    document.getElementById('atmTxt').innerText = `ATM: ${d.atm} | Sel: ${d.selected_strike}`;
+    document.getElementById('spotTxt').innerText = `${d.index} ${d.spot.toFixed(2)}`;
+    document.getElementById('atmTxt').innerText = `ATM ${d.atm} · Sel ${d.selected_strike}`;
     document.getElementById('updTxt').innerText = d.last_update;
     document.getElementById('cePocVal').innerText = d.ce_poc.toFixed(2);
     document.getElementById('pePocVal').innerText = d.pe_poc.toFixed(2);
-    document.getElementById('ceLtpVal').innerText = `LTP: ₹${d.ce_ltp.toFixed(2)}`;
-    document.getElementById('peLtpVal').innerText = `LTP: ₹${d.pe_ltp.toFixed(2)}`;
+    document.getElementById('ceLtpVal').innerText = `LTP ₹${d.ce_ltp.toFixed(2)}`;
+    document.getElementById('peLtpVal').innerText = `LTP ₹${d.pe_ltp.toFixed(2)}`;
     document.getElementById('tlocVal').innerText = d.str_tloc.toFixed(2);
 
-    document.getElementById('ceAddCell').innerText = `${d.ce_dom_full.add.px.toFixed(2)}\n(SB ${d.ce_dom_full.add.qty})`;
-    document.getElementById('ceCutCell').innerText = `${d.ce_dom_full.cut.px.toFixed(2)}\n(SC ${d.ce_dom_full.cut.qty})`;
-    document.getElementById('peAddCell').innerText = `${d.pe_dom_full.add.px.toFixed(2)}\n(SB ${d.pe_dom_full.add.qty})`;
-    document.getElementById('peCutCell').innerText = `${d.pe_dom_full.cut.px.toFixed(2)}\n(SC ${d.pe_dom_full.cut.qty})`;
+    document.getElementById('ceAddCell').innerText = `ADD ${d.ce_dom_full.add.px.toFixed(2)} (${d.ce_dom_full.add.qty})`;
+    document.getElementById('ceCutCell').innerText = `CUT ${d.ce_dom_full.cut.px.toFixed(2)} (${d.ce_dom_full.cut.qty})`;
+    document.getElementById('peAddCell').innerText = `ADD ${d.pe_dom_full.add.px.toFixed(2)} (${d.pe_dom_full.add.qty})`;
+    document.getElementById('peCutCell').innerText = `CUT ${d.pe_dom_full.cut.px.toFixed(2)} (${d.pe_dom_full.cut.qty})`;
 
-    document.getElementById('dexResVal').innerText = `RESULT: ${d.dex.result}`;
-    document.getElementById('dexResVal').style.color = d.dex.clr || '#0f172a';
+    document.getElementById('dexResVal').innerText = d.dex.result;
+    document.getElementById('dexResVal').style.color = d.dex.clr || '#cbd5e1';
 
     const expSel = document.getElementById('expSel');
     if (d.expiries && d.expiries.length && expSel.options.length !== d.expiries.length){
@@ -878,12 +868,12 @@ async function poll(){
     }
     const stSel = document.getElementById('stSel');
     if (d.strikes && d.strikes.length && stSel.options.length !== d.strikes.length){
-      stSel.innerHTML = d.strikes.map(s => `<option value="${s}" ${s===d.selected_strike?'selected':''}>Strike ${s}</option>`).join('');
+      stSel.innerHTML = d.strikes.map(s => `<option value="${s}" ${s===d.selected_strike?'selected':''}>${s}</option>`).join('');
     }
-    renderDexCol('ceBox', `DEX Profile · ${d.selected_strike} CE`, '#10b981', d.ce_panel);
-    renderDexCol('peBox', `DEX Profile · ${d.selected_strike} PE`, '#ef4444', d.pe_panel);
+    renderDexCol('ceBox', `${d.selected_strike} CE · DEX Profile`, '#10b981', d.ce_panel);
+    renderDexCol('peBox', `${d.selected_strike} PE · DEX Profile`, '#ef4444', d.pe_panel);
     document.getElementById('flowStrip').innerHTML = (d.dex.flow_bars || []).map(b =>
-      `<span class="flow-pill" style="background:${b.clr};">${b.t} · ${b.res}</span>`
+      `<span class="f-chip" style="background:${b.clr};">${b.t} ${b.res}</span>`
     ).join('');
   } catch(e){}
 }
@@ -897,4 +887,5 @@ threading.Thread(target=poll_worker, daemon=True).start()
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port, debug=False)
+
 
