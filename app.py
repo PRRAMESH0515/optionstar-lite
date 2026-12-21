@@ -1,9 +1,7 @@
 import os
 import time
-import csv
-import io
+import math
 import threading
-import requests
 from datetime import datetime, timezone, timedelta
 from flask import Flask, request, jsonify, render_template_string
 from dhanhq import dhanhq
@@ -31,7 +29,8 @@ state = {
     "selected_exp": "",
     "exp_map": {},
     "study_date": "",
-    "last_update": "Paste Daily Token & Click Update",
+    "last_reset_date": "",
+    "last_update": "Paste Daily Token & Click Connect",
     "ce_ltp": 0.0, "pe_ltp": 0.0,
     "ce_poc": 0.0, "pe_poc": 0.0, "str_tloc": 0.0,
     "dex_summary": {"ce_net": "+0", "pe_net": "+0", "result": "WAITING", "clr": "#64748b", "flow_bars": []},
@@ -41,9 +40,19 @@ state = {
     "ce_sell_tf": {"2m": {}, "5m": {}, "15m": {}, "30m": {}, "60m": {}, "day": {}},
     "pe_buy_tf": {"2m": {}, "5m": {}, "15m": {}, "30m": {}, "60m": {}, "day": {}},
     "pe_sell_tf": {"2m": {}, "5m": {}, "15m": {}, "30m": {}, "60m": {}, "day": {}},
-    "ce_vp": {}, "pe_vp": {},
+    "ce_vp": {}, "pe_vp": {}, "str_vp": {},
     "ce_last_vol": 0, "pe_last_vol": 0,
     "max_ce_vol": 0.0, "max_pe_vol": 0.0,
+    "pa": {
+        "status": "⏸ WAIT · NO TRADE", "status_bg": "#334155", "active_dir": 0,
+        "entry_px": 0.0, "sl_px": 0.0, "peak_px": 0.0, "entry_time": "--:--",
+        "side": "", "strong": False, "dstr": 0.0, "ce_ts": 0.0, "pe_ts": 0.0,
+        "ce_vwap": 0.0, "pe_vwap": 0.0, "res": 0.0, "sup": 0.0,
+        "near_res": False, "near_sup": False, "signals": []
+    },
+    "chain_rows": [],
+    "power_history": [],
+    "last_pwr_snap": 0.0,
 }
 
 prev_books = {"ce_bid": {}, "ce_ask": {}, "pe_bid": {}, "pe_ask": {}}
@@ -63,6 +72,42 @@ def fmt_vol(val):
     if av >= 1_000:
         return f"{av / 1_000:.1f}k"
     return f"{int(av)}"
+
+def fmt_indian(val):
+    s = str(abs(int(round(val))))
+    if len(s) > 3:
+        last3 = s[-3:]
+        rest = s[:-3]
+        parts = []
+        while len(rest) > 2:
+            parts.append(rest[-2:])
+            rest = rest[:-2]
+        if rest:
+            parts.append(rest)
+        s = ",".join(reversed(parts)) + "," + last3
+    return ("-" if val < 0 else "") + s
+def perform_session_reset(reason="Manual Reset"):
+    with lock:
+        for leg in ("ce", "pe"):
+            state[f"{leg}_vp"].clear()
+            state[f"{leg}_poc"] = 0.0
+            state[f"{leg}_last_vol"] = 0
+            for tf_k in ("2m", "5m", "15m", "30m", "60m", "day"):
+                state[f"{leg}_dom"][tf_k].clear()
+                state[f"{leg}_buy_tf"][tf_k].clear()
+                state[f"{leg}_sell_tf"][tf_k].clear()
+        state["str_vp"].clear()
+        state["str_tloc"] = 0.0
+        state["power_history"].clear()
+        state["last_pwr_snap"] = 0.0
+        state["pa"] = {
+            "status": "⏸ WAIT · NO TRADE", "status_bg": "#334155", "active_dir": 0,
+            "entry_px": 0.0, "sl_px": 0.0, "peak_px": 0.0, "entry_time": "--:--",
+            "side": "", "strong": False, "dstr": 0.0, "ce_ts": 0.0, "pe_ts": 0.0,
+            "ce_vwap": 0.0, "pe_vwap": 0.0, "res": 0.0, "sup": 0.0,
+            "near_res": False, "near_sup": False, "signals": []
+        }
+        state["last_update"] = f"{reason} · {datetime.now(IST).strftime('%H:%M:%S IST')}"
 
 def classify_optionstar_flow(ce_del, pe_del, ce_chg, pe_chg):
     noise = 75_000
@@ -84,15 +129,200 @@ def classify_optionstar_flow(ce_del, pe_del, ce_chg, pe_chg):
         return "PE BUY", "#f85149"
     return ("CE SELL" if ce_del < -noise else "PE SELL"), "#f97316"
 
+def run_pine_price_action(bars, is_sensex, pdh=0.0, pdl=0.0):
+    if not bars:
+        return state["pa"]
+
+    vel_thr = 25.0 if is_sensex else 6.5
+    min_gain_gamma = 45.0 if is_sensex else 10.0
+    max_cap = 55.0 if is_sensex else 20.0
+    min_buf = 15.0 if is_sensex else 5.0
+    lock_pts = 60.0 if is_sensex else 20.0
+    sr_prox = 35.0 if is_sensex else 10.0
+
+    sum_ce_pv = sum_ce_v = sum_pe_pv = sum_pe_v = 0.0
+    sum_str_pv = sum_str_v = 0.0
+    ce_sm_diff = pe_sm_diff = 0.0
+    alpha_ema = 2.0 / (4.0 + 1.0)
+
+    ce_ts_hist, pe_ts_hist = [], []
+    ce_c_hist, pe_c_hist = [], []
+    ce_h_hist, pe_h_hist = [], []
+    ce_l_hist, pe_l_hist = [], []
+    ce_o_hist, pe_o_hist = [], []
+    ce_vw_hist, pe_vw_hist = [], []
+    ce_vel_hist, pe_vel_hist = [], []
+
+    active_dir = 0
+    last_action_bar = -100
+    last_strong_bar = -100
+    last_gamma_exit_bar = -100
+    hero_done = False
+    is_strong = False
+    entry_px = peak_px = sl_px = 0.0
+    entry_time = "--:--"
+    side_txt = ""
+    signals = []
+    dstr_val = 0.0
+    for idx, b in enumerate(bars):
+        ts = b["t"]
+        hr, mn = int(ts[:2]), int(ts[3:5])
+        valid_sess = (hr > 9 or (hr == 9 and mn >= 18)) and (hr < 15 or (hr == 15 and mn <= 15))
+        is_hero_time = (hr == 13 or hr == 14 or (hr == 15 and mn <= 10))
+
+        co, ch, cl, cc, cv = b["co"], b["ch"], b["cl"], b["cc"], max(b["cv"], 1.0)
+        po, ph, pl, pc, pv = b["po"], b["ph"], b["pl"], b["pc"], max(b["pv"], 1.0)
+
+        sum_ce_pv += ((ch + cl + cc) / 3.0) * cv
+        sum_ce_v += cv
+        ce_vw = sum_ce_pv / sum_ce_v
+
+        sum_pe_pv += ((ph + pl + pc) / 3.0) * pv
+        sum_pe_v += pv
+        pe_vw = sum_pe_pv / sum_pe_v
+
+        str_c = cc + pc
+        str_v = cv + pv
+        sum_str_pv += str_c * str_v
+        sum_str_v += str_v
+        str_vw = sum_str_pv / sum_str_v
+        dstr_val = str_c - str_vw
+
+        ce_pct = ((cc - ce_vw) / ce_vw * 100.0) if ce_vw > 0 else 0.0
+        pe_pct = ((pc - pe_vw) / pe_vw * 100.0) if pe_vw > 0 else 0.0
+        ce_sm_diff = ce_pct if idx == 0 else (alpha_ema * ce_pct + (1 - alpha_ema) * ce_sm_diff)
+        pe_sm_diff = pe_pct if idx == 0 else (alpha_ema * pe_pct + (1 - alpha_ema) * pe_sm_diff)
+
+        ce_ep, ce_en = math.exp(min(10.0, ce_sm_diff * 0.25)), math.exp(max(-10.0, -ce_sm_diff * 0.25))
+        pe_ep, pe_en = math.exp(min(10.0, pe_sm_diff * 0.25)), math.exp(max(-10.0, -pe_sm_diff * 0.25))
+        ce_ts = 100.0 * ((ce_ep - ce_en) / (ce_ep + ce_en))
+        pe_ts = 100.0 * ((pe_ep - pe_en) / (pe_ep + pe_en))
+
+        ce_ts_hist.append(ce_ts); pe_ts_hist.append(pe_ts)
+        ce_c_hist.append(cc); pe_c_hist.append(pc)
+        ce_h_hist.append(ch); pe_h_hist.append(ph)
+        ce_l_hist.append(cl); pe_l_hist.append(pl)
+        ce_o_hist.append(co); pe_o_hist.append(po)
+        ce_vw_hist.append(ce_vw); pe_vw_hist.append(pe_vw)
+
+        ce_chg3 = cc - ce_c_hist[max(0, idx - 3)]
+        pe_chg3 = pc - pe_c_hist[max(0, idx - 3)]
+        ce_vel = ce_chg3 if idx == 0 else (0.5 * ce_chg3 + 0.5 * ce_vel_hist[-1])
+        pe_vel = pe_chg3 if idx == 0 else (0.5 * pe_chg3 + 0.5 * pe_vel_hist[-1])
+        ce_vel_hist.append(ce_vel); pe_vel_hist.append(pe_vel)
+
+        if idx == 0:
+            continue
+
+        ce_zero_cross = valid_sess and (ce_ts_hist[-2] <= 0 < ce_ts) and (ce_ts > pe_ts)
+        pe_zero_cross = valid_sess and (pe_ts_hist[-2] <= 0 < pe_ts) and (pe_ts > ce_ts)
+
+        ce_near_hi = cc >= (max(ce_h_hist[max(0, idx - 45):idx]) * 0.96)
+        pe_near_hi = pc >= (max(pe_h_hist[max(0, idx - 45):idx]) * 0.96)
+        can_reenter = (idx - last_gamma_exit_bar) >= 12
+
+        ce_vw_bounce = ((idx - last_action_bar) >= 10 and cc > ce_vw and
+                        (cl <= ce_vw * 1.01 or ce_l_hist[-2] <= ce_vw_hist[-2] * 1.01) and
+                        ce_ts > 15 and cc > co and cc > ce_c_hist[-2] and cc > pc)
+        pe_vw_bounce = ((idx - last_action_bar) >= 10 and pc > pe_vw and
+                        (pl <= pe_vw * 1.01 or pe_l_hist[-2] <= pe_vw_hist[-2] * 1.01) and
+                        pe_ts > 15 and pc > po and pc > pe_c_hist[-2] and pc > cc)
+
+        ce_swing_low = min(ce_c_hist[max(0, idx - 5):idx + 1])
+        pe_swing_low = min(pe_c_hist[max(0, idx - 5):idx + 1])
+
+        ce_enter = (valid_sess and cc > co and cc > ce_c_hist[-2] and
+                    (ce_zero_cross or ce_vw_bounce or (can_reenter and ce_near_hi and ce_ts > 40 and pe_ts < -40 and cc > ce_vw and cc > pc)) and
+                    active_dir != 1)
+        pe_enter = (valid_sess and pc > po and pc > pe_c_hist[-2] and
+                    (pe_zero_cross or pe_vw_bounce or (can_reenter and pe_near_hi and pe_ts > 40 and ce_ts < -40 and pc > pe_vw and pc > cc)) and
+                    active_dir != -1)
+
+        if ce_enter:
+            sl_px = round(max(cc - max_cap, min(ce_swing_low, cc - min_buf)), 2)
+            active_dir = 1; last_action_bar = idx; entry_px = cc; peak_px = cc
+            entry_time = ts; side_txt = "CALL"; is_strong = False
+            signals.append({"t": ts, "txt": f"▲ Buy CALL ₹{cc:.2f} | SL ₹{sl_px:.2f}", "clr": "#10b981"})
+        elif pe_enter:
+            sl_px = round(max(pc - max_cap, min(pe_swing_low, pc - min_buf)), 2)
+            active_dir = -1; last_action_bar = idx; entry_px = pc; peak_px = pc
+            entry_time = ts; side_txt = "PUT"; is_strong = False
+            signals.append({"t": ts, "txt": f"▼ Buy PUT ₹{pc:.2f} | SL ₹{sl_px:.2f}", "clr": "#ef4444"})
+
+        if active_dir == 1:
+            peak_px = max(peak_px, ch)
+        elif active_dir == -1:
+            peak_px = max(peak_px, ph)
+
+        ce_burst = sum(1 for v in ce_vel_hist[-3:] if v > vel_thr)
+        pe_burst = sum(1 for v in pe_vel_hist[-3:] if v > vel_thr)
+
+        if valid_sess and active_dir == 1 and ce_burst >= 2 and cc >= peak_px * 0.98 and not is_strong and (idx - last_action_bar >= 3) and (idx - last_strong_bar >= 20):
+            is_strong = True; last_strong_bar = idx
+            signals.append({"t": ts, "txt": f"🔥 STRONG CALL · HOLD @ ₹{cc:.2f}", "clr": "#a855f7"})
+        elif valid_sess and active_dir == -1 and pe_burst >= 2 and pc >= peak_px * 0.98 and not is_strong and (idx - last_action_bar >= 3) and (idx - last_strong_bar >= 20):
+            is_strong = True; last_strong_bar = idx
+            signals.append({"t": ts, "txt": f"🔥 STRONG PUT · HOLD @ ₹{pc:.2f}", "clr": "#a855f7"})
+
+        ce_dom_pct = (cc / str_c * 100.0) if str_c > 0 else 0.0
+        pe_dom_pct = (pc / str_c * 100.0) if str_c > 0 else 0.0
+        if is_hero_time and not hero_done and idx >= 5:
+            if ce_dom_pct >= 72.0 and cc > ce_vw and cc > co and ce_c_hist[-2] > ce_o_hist[-2] and cc > max(ce_h_hist[idx - 5:idx]):
+                hero_done = True
+                signals.append({"t": ts, "txt": f"⚡ CE HEROZERO ₹{cc:.2f}", "clr": "#f97316"})
+            elif pe_dom_pct >= 72.0 and pc > pe_vw and pc > po and pe_c_hist[-2] > pe_o_hist[-2] and pc > max(pe_h_hist[idx - 5:idx]):
+                hero_done = True
+                signals.append({"t": ts, "txt": f"⚡ PE HEROZERO ₹{pc:.2f}", "clr": "#f97316"})
+
+        ce_gamma = (active_dir == 1 and idx >= 5 and max(ce_vel_hist[idx - 4:idx]) > vel_thr and
+                    ce_vel < ce_vel_hist[-2] * 0.65 and cc < ce_c_hist[-2] and cc > entry_px + min_gain_gamma and (idx - last_action_bar >= 5))
+        pe_gamma = (active_dir == -1 and idx >= 5 and max(pe_vel_hist[idx - 4:idx]) > vel_thr and
+                    pe_vel < pe_vel_hist[-2] * 0.65 and pc < pe_c_hist[-2] and pc > entry_px + min_gain_gamma and (idx - last_action_bar >= 5))
+
+        ce_sl_hit = (active_dir == 1 and sl_px > 0 and cl <= sl_px and (idx - last_action_bar >= 2))
+        pe_sl_hit = (active_dir == -1 and sl_px > 0 and pl <= sl_px and (idx - last_action_bar >= 2))
+        can_exit = (idx - last_action_bar >= 6)
+
+        if active_dir == 1 and (ce_sl_hit or (can_exit and (ce_gamma or (ce_ts < 0 and cc < ce_vw * 0.97 and ce_c_hist[-2] < ce_vw_hist[-2] * 0.97)))):
+            tag = "🛑 SL EXIT CALL" if ce_sl_hit else ("🔴 GAMMA EXIT CALL" if ce_gamma else "✖ EXIT CALL")
+            if ce_gamma:
+                last_gamma_exit_bar = idx
+            active_dir = 0; is_strong = False; last_action_bar = idx
+            signals.append({"t": ts, "txt": f"{tag} @ ₹{cc:.2f}", "clr": "#eab308"})
+        elif active_dir == -1 and (pe_sl_hit or (can_exit and (pe_gamma or (pe_ts < 0 and pc < pe_vw * 0.97 and pe_c_hist[-2] < pe_vw_hist[-2] * 0.97)))):
+            tag = "🛑 SL EXIT PUT" if pe_sl_hit else ("🔴 GAMMA EXIT PUT" if pe_gamma else "✖ EXIT PUT")
+            if pe_gamma:
+                last_gamma_exit_bar = idx
+            active_dir = 0; is_strong = False; last_action_bar = idx
+            signals.append({"t": ts, "txt": f"{tag} @ ₹{pc:.2f}", "clr": "#eab308"})
+
+    sl_at_cost = (active_dir != 0 and (peak_px - entry_px) >= lock_pts)
+    eff_sl = entry_px if sl_at_cost else sl_px
+    if active_dir == 0:
+        status_txt = "⏸ WAIT · NO TRADE"
+        status_bg = "#334155"
+    else:
+        st_prefix = f"🔥 STRONG {side_txt} · " if is_strong else ""
+        status_txt = f"🔒 SL AT COST · {st_prefix}HOLD" if sl_at_cost else f"✅ {st_prefix}BUY {side_txt}"
+        status_bg = "#7e22ce" if is_strong else ("#059669" if active_dir == 1 else "#dc2626")
+
+    return {
+        "status": status_txt, "status_bg": status_bg, "active_dir": active_dir,
+        "entry_px": round(entry_px, 2), "sl_px": round(eff_sl, 2), "peak_px": round(peak_px, 2),
+        "entry_time": entry_time, "side": side_txt, "strong": is_strong,
+        "dstr": round(dstr_val, 1), "ce_ts": round(ce_ts_hist[-1], 0) if ce_ts_hist else 0,
+        "pe_ts": round(pe_ts_hist[-1], 0) if pe_ts_hist else 0,
+        "ce_vwap": round(ce_vw_hist[-1], 2) if ce_vw_hist else 0.0,
+        "pe_vwap": round(pe_vw_hist[-1], 2) if pe_vw_hist else 0.0,
+        "res": round(pdh, 2), "sup": round(pdl, 2),
+        "near_res": pdh > 0 and abs(pdh - state["spot"]) <= sr_prox,
+        "near_sup": pdl > 0 and abs(state["spot"] - pdl) <= sr_prox,
+        "signals": list(reversed(signals[-8:]))
+    }
 def build_dex_panel(dom_bucket, buy_bucket, sell_bucket, all_tf_dom, ltp, base_tick):
     empty_trap = {
-        "has_trap": False,
-        "status": "NO TRAP DETECTED",
-        "clr": "#94a3b8",
-        "band": "--",
-        "vol_txt": "0",
-        "stop_px": 0.0,
-        "stop_note": "Waiting for trapped volume band"
+        "has_trap": False, "status": "NO TRAP DETECTED", "clr": "#94a3b8",
+        "band": "--", "vol_txt": "0", "stop_px": 0.0, "stop_note": "Waiting for trapped volume band"
     }
     if not dom_bucket:
         return {
@@ -104,7 +334,6 @@ def build_dex_panel(dom_bucket, buy_bucket, sell_bucket, all_tf_dom, ltp, base_t
             "tf_nets": {k: "+0" for k in ("2m", "5m", "15m", "30m", "60m", "day")}
         }
 
-    # Dynamic OptionStar band step: ₹1.00 when LTP > 120 (NIFTY), ₹0.50 when LTP <= 120 (₹2.00/₹1.00 SENSEX)
     if base_tick >= 1.0:
         band_step = 2.0 if ltp > 300 else 1.0
     else:
@@ -138,12 +367,9 @@ def build_dex_panel(dom_bucket, buy_bucket, sell_bucket, all_tf_dom, ltp, base_t
         trap_band_px = t_px
         stop_lvl = round(t_px + band_step * 2, 2)
         trap_info = {
-            "has_trap": True,
-            "status": f"🔴 BUYERS TRAPPED @ {t_px:.2f}–{t_px + band_step:.2f}",
-            "clr": "#f85149",
-            "band": f"{t_px:.2f}–{t_px + band_step:.2f}",
-            "vol_txt": fmt_vol(t_vol),
-            "stop_px": stop_lvl,
+            "has_trap": True, "status": f"🔴 BUYERS TRAPPED @ {t_px:.2f}–{t_px + band_step:.2f}",
+            "clr": "#f85149", "band": f"{t_px:.2f}–{t_px + band_step:.2f}",
+            "vol_txt": fmt_vol(t_vol), "stop_px": stop_lvl,
             "stop_note": f"🛑 TRAP STOP: ₹{stop_lvl:.2f} (Reclaim above breaks bear trap)"
         }
     elif abs(best_below[1]) > 0:
@@ -151,20 +377,17 @@ def build_dex_panel(dom_bucket, buy_bucket, sell_bucket, all_tf_dom, ltp, base_t
         trap_band_px = t_px
         stop_lvl = round(max(0.05, t_px - band_step * 2), 2)
         trap_info = {
-            "has_trap": True,
-            "status": f"🟢 SELLERS TRAPPED @ {t_px:.2f}–{t_px + band_step:.2f}",
-            "clr": "#10b981",
-            "band": f"{t_px:.2f}–{t_px + band_step:.2f}",
-            "vol_txt": fmt_vol(abs(t_vol)),
-            "stop_px": stop_lvl,
+            "has_trap": True, "status": f"🟢 SELLERS TRAPPED @ {t_px:.2f}–{t_px + band_step:.2f}",
+            "clr": "#10b981", "band": f"{t_px:.2f}–{t_px + band_step:.2f}",
+            "vol_txt": fmt_vol(abs(t_vol)), "stop_px": stop_lvl,
             "stop_note": f"🛑 TRAP STOP: ₹{stop_lvl:.2f} (Drop below breaks bull trap)"
         }
 
-    above_ltp = [x for x in items if x[0] > ltp][-12:]
-    at_below  = [x for x in items if x[0] <= ltp][:12]
+    above_ltp = [x for x in items if x[0] > ltp][-6:]
+    at_below  = [x for x in items if x[0] <= ltp][:6]
     near = above_ltp + at_below
     if not near:
-        near = items[:24]
+        near = items[:12]
 
     abs_sorted = sorted([abs(v) for _, v in near if v != 0], reverse=True)
     if len(abs_sorted) >= 2 and abs_sorted[0] > abs_sorted[1] * 4:
@@ -173,30 +396,20 @@ def build_dex_panel(dom_bucket, buy_bucket, sell_bucket, all_tf_dom, ltp, base_t
         max_abs = max(abs_sorted[0], 1) if abs_sorted else 1
 
     rows = []
-    for px, val in near[:26]:
-       # pct = int(min(100, round((abs(val) / max_abs) * 100)))
+    for px, val in near[:14]:
         b_v = grouped_buy.get(px, 0.0)
         s_v = grouped_sell.get(px, 0.0)
         is_add = (px == max_add_item[0] and val > 0)
         is_cut = (px == max_cut_item[0] and val < 0)
-        badge = ""
-        if is_add:
-            badge = f"MAX {fmt_k(val)} ▲ @ {px:.2f}"
-        elif is_cut:
-            badge = f"MAX {fmt_k(val)} ▼ @ {px:.2f}"
+        badge = f"MAX {fmt_k(val)} ▲" if is_add else (f"MAX {fmt_k(val)} ▼" if is_cut else "")
         tooltip = f"{px:.2f} - {px + band_step:.2f} | Buy {fmt_vol(b_v)} · Sell {fmt_vol(s_v)} | Delta {fmt_k(val)}"
         rows.append({
-            "px": f"{px:.2f}",
-            "val": val,
-            "txt": fmt_k(val),
-            "tip": tooltip,
-            # OptionStar exact rule: ONLY Left-Red when Delta < 0, ONLY Right-Green when Delta > 0
+            "px": f"{px:.2f}", "val": val, "txt": fmt_k(val), "tip": tooltip,
             "neg_pct": int(min(100, round((abs(val) / max_abs) * 100))) if val < 0 else 0,
             "pos_pct": int(min(100, round((abs(val) / max_abs) * 100))) if val > 0 else 0,
             "badge": badge,
             "is_ltp": px <= ltp < (px + band_step),
-            "is_add": is_add,
-            "is_cut": is_cut,
+            "is_add": is_add, "is_cut": is_cut,
             "is_trap": trap_band_px is not None and abs(px - trap_band_px) < 0.01,
         })
 
@@ -205,15 +418,9 @@ def build_dex_panel(dom_bucket, buy_bucket, sell_bucket, all_tf_dom, ltp, base_t
         "rows": rows,
         "add": {"px": max_add_item[0], "band": f"{max_add_item[0]:.2f}–{max_add_item[0]+band_step:.2f}", "qty": fmt_k(max_add_item[1])},
         "cut": {"px": max_cut_item[0], "band": f"{max_cut_item[0]:.2f}–{max_cut_item[0]+band_step:.2f}", "qty": fmt_k(max_cut_item[1])},
-        "net_txt": fmt_k(net_val),
-        "buy_txt": fmt_vol(tot_buy),
-        "sell_txt": fmt_vol(tot_sell),
-        "trap": trap_info,
-        "tf_nets": tf_nets
+        "net_txt": fmt_k(net_val), "buy_txt": fmt_vol(tot_buy), "sell_txt": fmt_vol(tot_sell),
+        "trap": trap_info, "tf_nets": tf_nets
     }
-
-CSV_CACHE = {"text": ""}
-
 def init_index(idx_name):
     api = dhan_client["api"]
     if not api:
@@ -225,13 +432,12 @@ def init_index(idx_name):
 
     try:
         with lock:
-            state["last_update"] = f"Fetching {idx_name} Expiries..."
+            state["last_update"] = f"Fetching {idx_name} Option Chain..."
 
         exp_resp = api.expiry_list(under_security_id=under_id, under_exchange_segment=under_seg)
         raw_exps = exp_resp.get("data", {}).get("data", []) if isinstance(exp_resp, dict) else []
         today_iso = now_ist.strftime("%Y-%m-%d")
         valid_exps = sorted([e for e in raw_exps if isinstance(e, str) and e >= today_iso])[:8]
-
         if not valid_exps:
             valid_exps = ["2026-12-22", "2026-12-29"]
 
@@ -252,15 +458,23 @@ def init_index(idx_name):
                     st_int = int(round(float(st_key)))
                 except Exception:
                     continue
-                ce_id = int(legs.get("ce", {}).get("security_id", 0) or 0)
-                pe_id = int(legs.get("pe", {}).get("security_id", 0) or 0)
+                ce_obj = legs.get("ce", {})
+                pe_obj = legs.get("pe", {})
+                ce_id = int(ce_obj.get("security_id", 0) or 0)
+                pe_id = int(pe_obj.get("security_id", 0) or 0)
                 if ce_id > 0 and pe_id > 0:
-                    st_dict[str(st_int)] = {"ce_id": ce_id, "pe_id": pe_id}
+                    st_dict[str(st_int)] = {
+                        "ce_id": ce_id, "pe_id": pe_id,
+                        "ce_ltp": float(ce_obj.get("last_price", 0) or 0),
+                        "pe_ltp": float(pe_obj.get("last_price", 0) or 0),
+                        "ce_oi": int(ce_obj.get("oi", 0) or 0),
+                        "pe_oi": int(pe_obj.get("oi", 0) or 0),
+                    }
             if st_dict:
                 exp_map[exp_dt] = st_dict
 
         if spot <= 0:
-            spot = 25728.55 if idx_name == "NIFTY" else 84100.0
+            spot = 25600.0 if idx_name == "NIFTY" else 84100.0
         atm = int(round(spot / cfg["step"]) * cfg["step"])
 
         chosen_map = exp_map.get(chosen_exp, {})
@@ -279,6 +493,7 @@ def init_index(idx_name):
                 state["selected_strike"] = atm if atm in strikes else (strikes[len(strikes) // 2] if strikes else atm)
             state["last_update"] = f"Exp: {chosen_exp} ({len(strikes)} strikes)"
 
+        update_5_strike_chain(idx_name, atm, chosen_map)
         pair = chosen_map.get(str(state["selected_strike"]))
         if pair:
             seed_selected_strike(cfg, pair, now_ist)
@@ -286,7 +501,58 @@ def init_index(idx_name):
         with lock:
             state["last_update"] = f"OC Err: {e}"
 
+def update_5_strike_chain(idx_name, atm, s_map):
+    cfg = INDEX_CFG[idx_name]
+    step = cfg["step"]
+    rows = []
+    tot_ce_pwr = tot_pe_pwr = 0
 
+    for k in range(-2, 3):
+        st = atm + k * step
+        info = s_map.get(str(st), {})
+        c_ltp = float(info.get("ce_ltp", 0))
+        p_ltp = float(info.get("pe_ltp", 0))
+        c_oi = int(info.get("ce_oi", 0))
+        p_oi = int(info.get("pe_oi", 0))
+        c_sl = round(c_ltp * 1.18 + (5.0 if idx_name == "NIFTY" else 15.0), 2) if c_ltp > 0 else 0.0
+        p_sl = round(p_ltp * 1.18 + (5.0 if idx_name == "NIFTY" else 15.0), 2) if p_ltp > 0 else 0.0
+
+        c_bull = (c_ltp > p_ltp)
+        p_bull = (p_ltp > c_ltp)
+        tot_ce_pwr += int(c_oi * 0.1 + c_ltp * 50)
+        tot_pe_pwr += int(p_oi * 0.1 + p_ltp * 50)
+
+        rows.append({
+            "strike": st,
+            "ce_sym": f"{idx_name} {state['selected_exp']} {st} CE",
+            "pe_sym": f"{idx_name} {state['selected_exp']} {st} PE",
+            "ce_sl": f"{c_sl:.2f} ({c_ltp:.2f}) {'▲' if c_bull else '▼'}",
+            "pe_sl": f"{p_sl:.2f} ({p_ltp:.2f}) {'▲' if p_bull else '▼'}",
+            "ce_bull": c_bull, "pe_bull": p_bull,
+            "meter": f"{abs(c_ltp - p_ltp):.2f}"
+        })
+
+    now_ts = time.time()
+    with lock:
+        state["chain_rows"] = rows
+        if now_ts - state["last_pwr_snap"] >= 20 and (tot_ce_pwr > 0 or tot_pe_pwr > 0):
+            state["last_pwr_snap"] = now_ts
+            hist = state["power_history"]
+            prev_ce = hist[0]["ce_raw"] if hist else tot_ce_pwr
+            prev_pe = hist[0]["pe_raw"] if hist else tot_pe_pwr
+            ce_chg = ((tot_ce_pwr - prev_ce) / max(prev_ce, 1)) * 100.0 if hist else 0.0
+            pe_chg = ((tot_pe_pwr - prev_pe) / max(prev_pe, 1)) * 100.0 if hist else 0.0
+            sent = "Put Buyers Rising" if tot_pe_pwr > tot_ce_pwr else "Call Buyers Rising"
+            hist.insert(0, {
+                "time": datetime.now(IST).strftime("%I:%M:%S %p"),
+                "ce_raw": tot_ce_pwr, "pe_raw": tot_pe_pwr,
+                "ce_txt": fmt_indian(tot_ce_pwr), "pe_txt": fmt_indian(tot_pe_pwr),
+                "ce_pos": tot_ce_pwr >= tot_pe_pwr, "pe_pos": tot_pe_pwr >= tot_ce_pwr,
+                "ce_chg": "n/a" if not hist else f"({ce_chg:+.2f}%)",
+                "pe_chg": "n/a" if not hist else f"({pe_chg:+.2f}%)",
+                "sent": sent, "sent_bull": tot_ce_pwr >= tot_pe_pwr
+            })
+            state["power_history"] = hist[:5]
 def seed_selected_strike(cfg, pair, now_ist):
     api = dhan_client["api"]
     study_dt = state.get("study_date", "").strip()
@@ -299,17 +565,26 @@ def seed_selected_strike(cfg, pair, now_ist):
     ce_d = ce_r.get("data", {}) if isinstance(ce_r, dict) else {}
     pe_d = pe_r.get("data", {}) if isinstance(pe_r, dict) else {}
 
+    pdh = pdl = 0.0
+    try:
+        prev_day = (datetime.strptime(target_date_str, "%Y-%m-%d") - timedelta(days=5)).strftime("%Y-%m-%d")
+        hist_idx = api.historical_daily_data(cfg["spot_id"], cfg["idx_exch"], "INDEX", prev_day, target_date_str)
+        hd = hist_idx.get("data", {}) if isinstance(hist_idx, dict) else {}
+        if hd.get("high") and len(hd["high"]) >= 2:
+            pdh = float(hd["high"][-2])
+            pdl = float(hd["low"][-2])
+    except Exception:
+        pass
+
     n = min(len(ce_d.get("close", [])), len(pe_d.get("close", [])))
     step_sz = cfg["tick"]
     tfs = ("2m", "5m", "15m", "30m", "60m", "day")
-    ce_dom = {k: {} for k in tfs}
-    pe_dom = {k: {} for k in tfs}
-    ce_buy_tf = {k: {} for k in tfs}
-    ce_sell_tf = {k: {} for k in tfs}
-    pe_buy_tf = {k: {} for k in tfs}
-    pe_sell_tf = {k: {} for k in tfs}
+    ce_dom = {k: {} for k in tfs}; pe_dom = {k: {} for k in tfs}
+    ce_buy_tf = {k: {} for k in tfs}; ce_sell_tf = {k: {} for k in tfs}
+    pe_buy_tf = {k: {} for k in tfs}; pe_sell_tf = {k: {} for k in tfs}
     str_vp = {}
     flow_bars = []
+    pa_bars = []
 
     max_ce_vol = max_pe_vol = -1.0
     best_ce_poc = best_pe_poc = 0.0
@@ -332,24 +607,24 @@ def seed_selected_strike(cfg, pair, now_ist):
         co, ch, cl, cc, cv = float(ce_d["open"][i]), float(ce_d["high"][i]), float(ce_d["low"][i]), float(ce_d["close"][i]), float(ce_d["volume"][i] or 1)
         po, ph, pl, pc, pv = float(pe_d["open"][i]), float(pe_d["high"][i]), float(pe_d["low"][i]), float(pe_d["close"][i]), float(pe_d["volume"][i] or 1)
         ce_ltp, pe_ltp = cc, pc
+        pa_bars.append({"t": ts, "co": co, "ch": ch, "cl": cl, "cc": cc, "cv": cv, "po": po, "ph": ph, "pl": pl, "pc": pc, "pv": pv})
 
         ce_score = cv / (max(ch - cl, step_sz) ** 0.5)
         if ce_score > max_ce_vol:
             max_ce_vol = ce_score
-            best_ce_poc = round(round(cc / step_sz) * step_sz, 2)
+            best_ce_poc = round(round(((co * 2.0 + ch + cl + cc) / 5.0) / step_sz) * step_sz, 2)
 
         pe_score = pv / (max(ph - pl, step_sz) ** 0.5)
         if pe_score > max_pe_vol:
             max_pe_vol = pe_score
-            best_pe_poc = round(round(pc / step_sz) * step_sz, 2)
+            best_pe_poc = round(round(((po * 2.0 + ph + pl + pc) / 5.0) / step_sz) * step_sz, 2)
 
         s_bin = round(round((cc + pc) / 0.1) * 0.1, 2)
         str_vp[s_bin] = str_vp.get(s_bin, 0.0) + (cv + pv)
 
         ce_del = int(round(((cc - co) / max(ch - cl, step_sz)) * cv))
         pe_del = int(round(((pc - po) / max(ph - pl, step_sz)) * pv))
-        tot_ce_dex += ce_del
-        tot_pe_dex += pe_del
+        tot_ce_dex += ce_del; tot_pe_dex += pe_del
 
         res_txt, res_clr = classify_optionstar_flow(ce_del, pe_del, cc - co, pc - po)
         flow_bars.append({"t": ts, "res": res_txt, "clr": res_clr, "ce": fmt_k(ce_del), "pe": fmt_k(pe_del)})
@@ -375,6 +650,7 @@ def seed_selected_strike(cfg, pair, now_ist):
                         b_map[tf_k][k_px] = b_map[tf_k].get(k_px, 0.0) + buy_share
                         s_map[tf_k][k_px] = s_map[tf_k].get(k_px, 0.0) + sell_share
 
+    pa_res = run_pine_price_action(pa_bars, state["index"] == "SENSEX", pdh, pdl)
     with lock:
         state["ce_ltp"], state["pe_ltp"] = ce_ltp, pe_ltp
         state["ce_poc"], state["pe_poc"] = best_ce_poc, best_pe_poc
@@ -383,20 +659,15 @@ def seed_selected_strike(cfg, pair, now_ist):
         state["ce_buy_tf"], state["ce_sell_tf"] = ce_buy_tf, ce_sell_tf
         state["pe_buy_tf"], state["pe_sell_tf"] = pe_buy_tf, pe_sell_tf
         state["max_ce_vol"], state["max_pe_vol"] = max_ce_vol, max_pe_vol
+        state["pa"] = pa_res
         last_flow = flow_bars[-1] if flow_bars else {"res": "NO DATA", "clr": "#64748b"}
         state["dex_summary"] = {
-            "ce_net": fmt_k(tot_ce_dex),
-            "pe_net": fmt_k(tot_pe_dex),
-            "result": last_flow["res"],
-            "clr": last_flow["clr"],
-            "flow_bars": flow_bars[-16:]
+            "ce_net": fmt_k(tot_ce_dex), "pe_net": fmt_k(tot_pe_dex),
+            "result": last_flow["res"], "clr": last_flow["clr"],
+            "flow_bars": flow_bars[-14:]
         }
         state["last_update"] = f"{flow_bars[-1]['t']}:00 IST (STUDY)" if (study_dt and flow_bars) else datetime.now(IST).strftime("%H:%M:%S IST")
-
-from dhanhq import marketfeed
-
 def process_live_tick(pkt, step_sz):
-    """Processes every millisecond WebSocket Full/Depth packet from Dhan Live Market Feed."""
     sec_id = str(pkt.get("security_id", ""))
     if not sec_id:
         return
@@ -423,7 +694,6 @@ def process_live_tick(pkt, step_sz):
         ltq = int(pkt.get("LTQ", 0) or 0)
         vol_now = int(pkt.get("volume", 0) or 0)
 
-        # Use true cumulative volume delta (v_diff) so zero traded volume is ever missed
         if vol_now > 0:
             prev_v = state.get(f"{leg}_last_vol", 0)
             true_qty = max(0, vol_now - prev_v) if prev_v > 0 else 0
@@ -433,18 +703,16 @@ def process_live_tick(pkt, step_sz):
 
         if ltp > 0:
             state[f"{leg}_ltp"] = ltp
+            if str(sel) in state["strike_map"]:
+                state["strike_map"][str(sel)][f"{leg}_ltp"] = ltp
 
-        # Parse 20-Level Market Depth (or 5-Level if standard packet)
         depth_list = pkt.get("depth", [])
         cb, ca = {}, {}
-        best_bid, best_ask = 0.0, 0.0
-
+        best_bid = best_ask = 0.0
         if isinstance(depth_list, list) and depth_list:
             for row in depth_list:
-                bp = float(row.get("bid_price", 0) or 0)
-                bq = int(row.get("bid_quantity", 0) or 0)
-                ap = float(row.get("ask_price", 0) or 0)
-                aq = int(row.get("ask_quantity", 0) or 0)
+                bp, bq = float(row.get("bid_price", 0) or 0), int(row.get("bid_quantity", 0) or 0)
+                ap, aq = float(row.get("ask_price", 0) or 0), int(row.get("ask_quantity", 0) or 0)
                 if bp > 0:
                     if best_bid == 0.0 or bp > best_bid:
                         best_bid = bp
@@ -456,7 +724,6 @@ def process_live_tick(pkt, step_sz):
                     a_key = f"{round(ap / step_sz) * step_sz:.2f}"
                     ca[a_key] = ca.get(a_key, 0) + aq
 
-        # Smooth 15m / 5m rolling decay every minute (never wipes ladder blank at :15/:30/:45)
         now_ist = datetime.now(IST)
         cur_min = now_ist.strftime("%H:%M")
         if state.get(f"{leg}_last_min") != cur_min:
@@ -466,7 +733,6 @@ def process_live_tick(pkt, step_sz):
             for k_p in list(state[f"{leg}_dom"]["5m"].keys()):
                 state[f"{leg}_dom"]["5m"][k_p] = int(state[f"{leg}_dom"]["5m"][k_p] * 0.75)
 
-        # 1. True Tick POC & Mid-Quote / Tick-Rule Aggressor Classification
         if ltp > 0 and true_qty > 0:
             px_key = f"{round(ltp / step_sz) * step_sz:.2f}"
             px_num = float(px_key)
@@ -477,7 +743,6 @@ def process_live_tick(pkt, step_sz):
             prev_ltp = state.get(f"{leg}_prev_ltp", ltp)
             last_dir = state.get(f"{leg}_last_dir", 1)
             mid_q = (best_bid + best_ask) / 2.0 if (best_bid > 0 and best_ask > 0) else 0.0
-
             if mid_q > 0 and ltp != mid_q:
                 aggr_dir = 1 if ltp > mid_q else -1
             elif ltp > prev_ltp:
@@ -489,7 +754,6 @@ def process_live_tick(pkt, step_sz):
 
             state[f"{leg}_prev_ltp"] = ltp
             state[f"{leg}_last_dir"] = aggr_dir
-
             delta_qty = true_qty * aggr_dir
             for tf_k in ("2m", "5m", "15m", "30m", "60m", "day"):
                 state[f"{leg}_dom"][tf_k][px_key] = state[f"{leg}_dom"][tf_k].get(px_key, 0) + delta_qty
@@ -498,38 +762,33 @@ def process_live_tick(pkt, step_sz):
                 else:
                     state[f"{leg}_sell_tf"][tf_k][px_key] = state[f"{leg}_sell_tf"][tf_k].get(px_key, 0.0) + true_qty
 
-
-
-        # 2. 20-Level Order-Book DOM Additions (SB) & Cancellations (SC)
         pb, pa = prev_books[f"{leg}_bid"], prev_books[f"{leg}_ask"]
         if (cb or ca) and (pb or pa):
             for px in set(cb) | set(pb) | set(ca) | set(pa):
-                bid_d = cb.get(px, 0) - pb.get(px, 0)
-                ask_d = ca.get(px, 0) - pa.get(px, 0)
-                book_diff = bid_d - ask_d
+                book_diff = (cb.get(px, 0) - pb.get(px, 0)) - (ca.get(px, 0) - pa.get(px, 0))
                 if book_diff != 0:
                     state[f"{leg}_dom"]["day"][px] = state[f"{leg}_dom"]["day"].get(px, 0) + book_diff
         if cb or ca:
             prev_books[f"{leg}_bid"], prev_books[f"{leg}_ask"] = cb, ca
 
-        # Update Straddle TLOC live
         if state["ce_ltp"] > 0 and state["pe_ltp"] > 0:
-            if "str_vp" not in state:
-                state["str_vp"] = {}
             s_px = round(round((state["ce_ltp"] + state["pe_ltp"]) / 0.1) * 0.1, 2)
-            state["str_vp"][s_px] = state["str_vp"].get(s_px, 0) + max(1, ltq)
+            state["str_vp"][s_px] = state["str_vp"].get(s_px, 0) + max(1, true_qty)
             state["str_tloc"] = max(state["str_vp"], key=state["str_vp"].get)
 
-        state["last_update"] = datetime.now(IST).strftime("%H:%M:%S IST (WS LIVE)")
-
-
+        state["last_update"] = now_ist.strftime("%H:%M:%S IST (WS LIVE)")
 def poll_worker():
-    """Streams Dhan v2 Live Market Feed WebSocket (Full Tick + 20-Level Depth) in real time."""
     active_sub = None
     feed = None
-
     while True:
         try:
+            now_ist = datetime.now(IST)
+            today_str = now_ist.strftime("%Y-%m-%d")
+            # Auto-Reset all ticks at 09:12 AM IST every trading morning
+            if now_ist.hour == 9 and now_ist.minute == 12 and state.get("last_reset_date") != today_str:
+                state["last_reset_date"] = today_str
+                perform_session_reset("Auto 09:12 Reset")
+
             with lock:
                 tok = dhan_client["token"]
                 idx = state["index"]
@@ -538,15 +797,12 @@ def poll_worker():
                 s_map = dict(state["strike_map"])
                 study_dt = state.get("study_date", "").strip()
 
-            # Pause live WebSocket processing when user explicitly picks a past Study Date
             if not tok or study_dt or sel not in s_map:
                 time.sleep(1.5)
                 continue
 
             pair = s_map[sel]
             sub_key = (tok, idx, pair["ce_id"], pair["pe_id"])
-
-            # Re-subscribe immediately whenever Token, Index, Expiry, or Strike changes
             if sub_key != active_sub:
                 if feed:
                     try:
@@ -554,33 +810,43 @@ def poll_worker():
                     except Exception:
                         pass
                 from dhanhq import DhanContext, MarketFeed
-                feed_seg = 2 if idx == "NIFTY" else 8   # 2 = NSE_FNO, 8 = BSE_FNO
+                feed_seg = 2 if idx == "NIFTY" else 8
                 instruments = [
-                    (0, str(cfg["spot_id"]), 21),       # 0 = IDX, 21 = Full Tick Packet
+                    (0, str(cfg["spot_id"]), 21),
                     (feed_seg, str(pair["ce_id"]), 21),
                     (feed_seg, str(pair["pe_id"]), 21),
                 ]
                 feed = MarketFeed(DhanContext(CLIENT_ID, tok), instruments, "v2")
-
                 active_sub = sub_key
                 with lock:
-                    state["last_update"] = "WS Connected · Streaming Live Ticks..."
+                    state["last_update"] = "WS Connected · Live"
 
             feed.run_forever()
             pkt = feed.get_data()
             if pkt and isinstance(pkt, dict):
                 process_live_tick(pkt, cfg["tick"])
-
+                update_5_strike_chain(idx, state["atm"], s_map)
         except Exception as e:
             active_sub = None
             with lock:
-                state["last_update"] = f"WS Reconnecting... ({str(e)[:28]})"
+                state["last_update"] = f"WS Retry ({str(e)[:22]})"
             time.sleep(2.0)
-
 
 @app.route("/")
 def index():
     return render_template_string(HTML_PAGE)
+
+@app.route("/api/reset", methods=["POST"])
+def api_reset():
+    perform_session_reset("Manual Reset")
+    return jsonify({"ok": True})
+
+@app.route("/api/clear_power", methods=["POST"])
+def api_clear_power():
+    with lock:
+        state["power_history"].clear()
+        state["last_pwr_snap"] = 0.0
+    return jsonify({"ok": True})
 
 @app.route("/api/token", methods=["POST"])
 def set_token():
@@ -639,98 +905,135 @@ def get_state():
         ce_dex_15m  = build_dex_panel(state["ce_dom"][dex_win], state["ce_buy_tf"][dex_win], state["ce_sell_tf"][dex_win], state["ce_dom"], state["ce_ltp"], cfg["tick"])
         pe_dex_15m  = build_dex_panel(state["pe_dom"][dex_win], state["pe_buy_tf"][dex_win], state["pe_sell_tf"][dex_win], state["pe_dom"], state["pe_ltp"], cfg["tick"])
         return jsonify({
-            "index": state["index"],
-            "spot": state["spot"],
-            "atm": state["atm"],
-            "selected_strike": state["selected_strike"],
-            "strikes": state["strikes"],
-            "expiries": state["expiries"],
-            "selected_exp": state["selected_exp"],
-            "last_update": state["last_update"],
-            "ce_ltp": state["ce_ltp"],
-            "pe_ltp": state["pe_ltp"],
-            "ce_poc": state["ce_poc"],
-            "pe_poc": state["pe_poc"],
-            "str_tloc": state["str_tloc"],
-            "ce_dom_full": ce_dom_full,
-            "pe_dom_full": pe_dom_full,
-            "ce_panel": ce_dex_15m,
-            "pe_panel": pe_dex_15m,
-            "dex": state["dex_summary"],
+            "index": state["index"], "spot": state["spot"], "atm": state["atm"],
+            "selected_strike": state["selected_strike"], "strikes": state["strikes"],
+            "expiries": state["expiries"], "selected_exp": state["selected_exp"],
+            "last_update": state["last_update"], "ce_ltp": state["ce_ltp"], "pe_ltp": state["pe_ltp"],
+            "ce_poc": state["ce_poc"], "pe_poc": state["pe_poc"], "str_tloc": state["str_tloc"],
+            "ce_dom_full": ce_dom_full, "pe_dom_full": pe_dom_full,
+            "ce_panel": ce_dex_15m, "pe_panel": pe_dex_15m,
+            "dex": state["dex_summary"], "pa": state["pa"],
+            "chain_rows": state["chain_rows"], "power_history": state["power_history"],
         })
-
 HTML_PAGE = """<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
-<title>OptionStar-Lite · Clean Pro Terminal</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>eMpower · Unified Price Action, DEX & Power Terminal</title>
 <style>
   * { box-sizing: border-box; }
-  body { margin:0; font-family:'Segoe UI',Inter,Arial,sans-serif; background:#0b0f17; color:#f1f5f9; height:100vh; display:flex; flex-direction:column; overflow:hidden; }
+  body { margin:0; font-family:'Segoe UI',Inter,Arial,sans-serif; background:#0b0f17; color:#f1f5f9; transition: background 0.2s, color 0.2s; }
   @keyframes blinkPulse {
     0%, 100% { background:#facc15 !important; color:#000 !important; box-shadow:0 0 10px #facc15; }
     50%      { background:#fef08a !important; color:#000 !important; box-shadow:none; }
   }
   .blink-hit { animation: blinkPulse 0.75s infinite; font-weight:900 !important; }
 
-  .topbar { display:flex; align-items:center; justify-content:space-between; background:#111827; border-bottom:1px solid #1f2937; padding:6px 12px; font-size:12px; flex-shrink:0; }
-  .brand { display:flex; align-items:center; gap:8px; font-weight:800; font-size:14px; color:#38bdf8; }
-  .spot-pill { background:#facc15; color:#000; padding:2px 8px; border-radius:4px; font-weight:900; font-size:12px; }
-  .controls { display:flex; align-items:center; gap:5px; }
-  input, select, button { background:#1e293b; color:#f8fafc; border:1px solid #334155; padding:4px 7px; border-radius:4px; font-size:12px; font-weight:600; }
-  .btn-go { background:#10b981; color:#000; border:none; font-weight:800; cursor:pointer; }
-  .btn-go:hover { background:#34d399; }
-  .live-tag { background:#2563eb; color:#fff; padding:3px 7px; border-radius:4px; font-weight:800; font-size:11px; }
+  .topbar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; background:#111827; border-bottom:1px solid #1f2937; padding:8px 12px; gap:8px; }
+  .brand { display:flex; align-items:center; gap:8px; font-weight:900; font-size:16px; color:#38bdf8; }
+  .spot-pill { background:#facc15; color:#000; padding:3px 9px; border-radius:5px; font-weight:900; font-size:12px; }
+  .controls { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
+  input, select, button { background:#1e293b; color:#f8fafc; border:1px solid #334155; padding:6px 8px; border-radius:5px; font-size:12px; font-weight:700; cursor:pointer; }
+  .btn-go { background:#10b981; color:#000; border:none; font-weight:900; }
+  .btn-rst { background:#ef4444; color:#fff; border:none; font-weight:800; }
+  .btn-tok { background:#3b82f6; color:#fff; text-decoration:none; padding:6px 8px; border-radius:5px; font-size:12px; font-weight:800; }
+  .live-tag { background:#1d4ed8; color:#fff; padding:5px 8px; border-radius:5px; font-weight:800; font-size:11px; }
 
-  .kpi-strip { display:grid; grid-template-columns:1fr 1fr 1fr 1.25fr 1.25fr; gap:8px; padding:6px 12px; background:#0f172a; border-bottom:1px solid #1e293b; flex-shrink:0; }
-  .kpi { background:#111827; border:1px solid #1e293b; border-radius:6px; padding:5px 10px; display:flex; flex-direction:column; justify-content:center; }
-  .kpi-lbl { font-size:10px; color:#94a3b8; font-weight:700; letter-spacing:0.5px; text-transform:uppercase; }
+  .pa-bar { display:grid; grid-template-columns:1.3fr 1fr 1fr 1.4fr; gap:8px; padding:8px 12px; background:#0f172a; border-bottom:1px solid #1e293b; }
+  .pa-card { background:#111827; border:1px solid #1e293b; border-radius:6px; padding:7px 10px; }
+  .pa-lbl { font-size:10px; color:#94a3b8; font-weight:800; text-transform:uppercase; }
+  .pa-main { font-size:14px; font-weight:900; margin-top:2px; }
+  .sig-list { display:flex; gap:5px; flex-wrap:wrap; margin-top:4px; }
+  .sig-pill { font-size:10px; font-weight:800; padding:2px 6px; border-radius:4px; color:#000; }
+
+  .kpi-strip { display:grid; grid-template-columns:repeat(5, 1fr); gap:8px; padding:8px 12px; background:#0b0f17; }
+  .kpi { background:#111827; border:1px solid #1e293b; border-radius:6px; padding:6px 10px; }
   .kpi-row { display:flex; align-items:baseline; justify-content:space-between; margin-top:2px; }
   .kpi-num { font-size:18px; font-weight:900; }
-  .kpi-sub { font-size:11px; font-weight:700; color:#cbd5e1; }
-  .dom-pills { display:grid; grid-template-columns:1fr 1fr; gap:4px; margin-top:3px; }
-  .dom-pill { padding:3px 6px; border-radius:4px; font-size:11px; font-weight:800; text-align:center; }
-
-  .dex-grid { flex:1; display:grid; grid-template-columns:1fr 1fr; gap:10px; padding:8px 12px; min-height:0; }
-  .dex-panel { background:#111827; border:1px solid #1f2937; border-radius:8px; display:flex; flex-direction:column; min-height:0; overflow:hidden; }
-  .dex-top { padding:7px 10px; background:#161e2e; border-bottom:1px solid #1f2937; flex-shrink:0; }
-  .dex-title-row { display:flex; justify-content:space-between; align-items:center; font-size:13px; font-weight:900; }
-  .dex-meta { display:flex; justify-content:space-between; font-size:11px; color:#94a3b8; margin-top:2px; font-weight:600; }
+  .dom-pills { display:grid; grid-template-columns:1fr 1fr; gap:4px; margin-top:4px; }
+  .dom-pill { padding:4px 5px; border-radius:4px; font-size:11px; font-weight:800; text-align:center; }
+  .dex-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; padding:0 12px 10px; }
+  .dex-panel { background:#111827; border:1px solid #1f2937; border-radius:8px; display:flex; flex-direction:column; overflow:hidden; }
+  .dex-top { padding:8px 10px; background:#161e2e; border-bottom:1px solid #1f2937; }
+  .dex-title-row { display:flex; justify-content:space-between; font-size:13px; font-weight:900; }
+  .dex-meta { display:flex; justify-content:space-between; font-size:11px; color:#94a3b8; margin-top:3px; font-weight:700; }
   .trap-banner { margin-top:5px; padding:4px 8px; border-radius:4px; font-size:11px; font-weight:800; background:#1e293b; display:flex; justify-content:space-between; }
 
-  .ladder-scroll { flex:1; overflow-y:auto; padding:3px 6px; }
-  .l-row { display:grid; grid-template-columns:1fr 62px 1fr 56px; align-items:center; height:22px; border-bottom:1px solid #1e293b33; gap:3px; }
-  .l-left { display:flex; justify-content:flex-end; align-items:center; height:15px; background:#1e293b44; border-radius:2px 0 0 2px; position:relative; }
-  .l-right { display:flex; justify-content:flex-start; align-items:center; height:15px; background:#1e293b44; border-radius:0 2px 2px 0; position:relative; }
-  .bar-neg { background:#ef4444; height:100%; border-radius:2px 0 0 2px; }
-  .bar-pos { background:#10b981; height:100%; border-radius:0 2px 2px 0; }
-  .l-px { text-align:center; font-size:12px; font-weight:800; color:#e2e8f0; border-left:1px solid #334155; border-right:1px solid #334155; }
-  .l-val { text-align:right; font-size:11px; font-weight:700; color:#94a3b8; }
-  .tag-buy { position:absolute; left:4px; background:#059669ee; color:#fff; font-size:10px; font-weight:900; padding:0 5px; border-radius:3px; white-space:nowrap; z-index:2; }
-  .tag-sell { position:absolute; right:4px; background:#dc2626ee; color:#fff; font-size:10px; font-weight:900; padding:0 5px; border-radius:3px; white-space:nowrap; z-index:2; }
-  .row-ltp { background:#facc15 !important; color:#000 !important; border-radius:3px; }
-  .row-ltp .l-px, .row-ltp .l-val { color:#000 !important; font-weight:900; }
+  .ladder-box { padding:4px 6px; }
+  .l-row { display:grid; grid-template-columns:1fr 68px 1fr 62px; align-items:center; height:26px; border-bottom:1px solid #1e293b44; gap:4px; }
+  .l-left { display:flex; justify-content:flex-end; align-items:center; height:18px; background:#1e293b55; border-radius:3px 0 0 3px; position:relative; }
+  .l-right { display:flex; justify-content:flex-start; align-items:center; height:18px; background:#1e293b55; border-radius:0 3px 3px 0; position:relative; }
+  .bar-neg { background:#ef4444; height:100%; border-radius:3px 0 0 3px; }
+  .bar-pos { background:#10b981; height:100%; border-radius:0 3px 3px 0; }
+  .l-px { text-align:center; font-size:13px; font-weight:900; color:#f8fafc; background:#1e293b; border-radius:3px; padding:2px 0; }
+  .l-val { text-align:right; font-size:11px; font-weight:800; }
+  .tag-buy { position:absolute; left:4px; background:#059669ee; color:#fff; font-size:10px; font-weight:900; padding:1px 5px; border-radius:3px; white-space:nowrap; z-index:2; }
+  .tag-sell { position:absolute; right:4px; background:#dc2626ee; color:#fff; font-size:10px; font-weight:900; padding:1px 5px; border-radius:3px; white-space:nowrap; z-index:2; }
+  .row-ltp { background:#facc15 !important; color:#000 !important; border-radius:4px; }
+  .row-ltp .l-px { background:#facc15 !important; color:#000 !important; }
   .row-trap { background:#7f1d1d55; border:1px dashed #ef4444; }
 
-  .dex-foot { padding:6px 10px; background:#161e2e; border-top:1px solid #1f2937; flex-shrink:0; }
-  .stop-bar { font-size:12px; font-weight:900; padding:4px 8px; border-radius:4px; text-align:center; margin-bottom:5px; }
+  .dex-foot { padding:7px 10px; background:#161e2e; border-top:1px solid #1f2937; }
+  .stop-bar { font-size:12px; font-weight:900; padding:5px 8px; border-radius:4px; text-align:center; margin-bottom:6px; }
   .tf-row { display:grid; grid-template-columns:repeat(6, 1fr); gap:4px; text-align:center; }
-  .tf-pill { padding:3px 2px; border-radius:4px; font-size:10px; font-weight:800; }
+  .tf-pill { padding:4px 2px; border-radius:4px; font-size:10px; font-weight:800; }
 
-  .flow-bar { display:flex; align-items:center; gap:5px; padding:4px 12px; background:#111827; border-top:1px solid #1f2937; font-size:11px; overflow-x:auto; white-space:nowrap; flex-shrink:0; }
-  .f-chip { padding:2px 6px; border-radius:3px; font-weight:800; color:#000; font-size:10px; }
+  .pwr-section { padding:0 12px 16px; display:flex; flex-direction:column; gap:10px; }
+  .tbl-card { background:#111827; border:1px solid #1f2937; border-radius:8px; overflow-x:auto; }
+  .tbl-hdr { display:flex; justify-content:space-between; align-items:center; padding:8px 12px; background:#1e293b; font-size:13px; font-weight:800; }
+  table.emp-tbl { width:100%; border-collapse:collapse; font-size:12px; text-align:center; }
+  table.emp-tbl th { background:#312e81; color:#fff; padding:7px 6px; font-weight:800; border:1px solid #1f2937; }
+  table.emp-tbl td { padding:6px; border:1px solid #1f2937; font-weight:700; }
+  .sl-bull { background:#065f46; color:#ecfdf5; }
+  .sl-bear { background:#991b1b; color:#fef2f2; }
+  .badge-pwr-bull { background:#16a34a; color:#fff; padding:3px 8px; border-radius:4px; font-weight:900; display:inline-block; }
+  .badge-pwr-bear { background:#dc2626; color:#fff; padding:3px 8px; border-radius:4px; font-weight:900; display:inline-block; }
+  .dot-g { color:#22c55e; font-size:14px; }
+  .dot-r { color:#ef4444; font-size:14px; }
+
+  /* Light Theme Overrides (Default) */
+  body.light { background:#f1f5f9; color:#0f172a; }
+  body.light .topbar { background:#ffffff; border-bottom:1px solid #cbd5e1; }
+  body.light .brand { color:#1d4ed8; }
+  body.light input, body.light select, body.light button { background:#f8fafc; color:#0f172a; border:1px solid #cbd5e1; }
+  body.light .pa-bar { background:#e2e8f0; border-bottom:1px solid #cbd5e1; }
+  body.light .pa-card, body.light .kpi, body.light .tbl-card { background:#ffffff; border:1px solid #cbd5e1; color:#0f172a; }
+  body.light .kpi-strip { background:#f1f5f9; }
+  body.light .pa-lbl { color:#475569; }
+  body.light .tbl-hdr { background:#e2e8f0; color:#0f172a; }
+  body.light table.emp-tbl td { border:1px solid #cbd5e1; color:#0f172a; }
+  body.light table.emp-tbl td.sl-bull { color:#ecfdf5; }
+  body.light table.emp-tbl td.sl-bear { color:#fef2f2; }
+  body.light .dex-panel { background:#ffffff; border:1px solid #cbd5e1; }
+  body.light .dex-top, body.light .dex-foot { background:#f8fafc; border-color:#e2e8f0; }
+  body.light .dex-meta { color:#475569; }
+  body.light .trap-banner { background:#f1f5f9; }
+  body.light .l-row { border-bottom:1px solid #e2e8f0; }
+  body.light .l-left, body.light .l-right { background:#e2e8f088; }
+  body.light .l-px { background:#e2e8f0; color:#0f172a; }
+
+  @media (max-width: 900px) {
+    .pa-bar { grid-template-columns:1fr 1fr; }
+    .kpi-strip { grid-template-columns:1fr 1fr; }
+    .dex-grid { grid-template-columns:1fr; }
+    .controls input, .controls select, .controls button, .btn-tok { flex:1 1 auto; }
+  }
 </style>
 </head>
-<body>
+<body class="light">
 <div class="topbar">
   <div class="brand">
-    <span>OptionStar-Lite</span>
+    <span>⚡ eMpower</span>
     <span class="spot-pill" id="spotTxt">NIFTY 0.00</span>
-    <span id="atmTxt" style="color:#94a3b8;font-size:12px;">ATM: 0</span>
+    <span id="atmTxt" style="color:#64748b;font-size:12px;">ATM: 0</span>
   </div>
   <div class="controls">
-    <input id="tokIn" type="password" placeholder="Paste Dhan Token..." style="width:145px;">
+    <a class="btn-tok" href="https://dhan.co" target="_blank" title="Open Dhan Web to generate daily token">Get Dhan Token ↗</a>
+    <input id="tokIn" type="password" placeholder="Paste Dhan Token..." style="width:140px;">
     <button class="btn-go" onclick="saveToken()">Connect</button>
+    <button class="btn-rst" onclick="resetSession()" title="Clears all ticks (Auto-runs at 09:12 AM)">Reset</button>
+    <button id="themeBtn" onclick="toggleTheme()" title="Switch Light / Dark Theme">🌙 Dark</button>
     <select id="idxSel" onchange="pushCfg()"><option value="NIFTY">NIFTY</option><option value="SENSEX">SENSEX</option></select>
     <select id="expSel" onchange="pushCfg()"></select>
     <select id="stSel" onchange="pushCfg()"></select>
@@ -740,28 +1043,50 @@ HTML_PAGE = """<!DOCTYPE html>
   </div>
 </div>
 
+<div class="pa-bar">
+  <div class="pa-card" id="paStatusCard" style="background:#334155;color:#fff;">
+    <div class="pa-lbl" style="color:#e2e8f0;">PRICE ACTION SIGNAL (OPENTIME MASTER)</div>
+    <div class="pa-main" id="paStatusTxt">⏸ WAIT · NO TRADE</div>
+    <div style="font-size:11px;margin-top:2px;font-weight:700;" id="paTradeSub">Entry: -- | Swing SL: --</div>
+  </div>
+  <div class="pa-card">
+    <div class="pa-lbl">FUTURES S/R & DSTR RADAR</div>
+    <div class="pa-main" style="font-size:12px;" id="paSrTxt">RES: 0 | SUP: 0</div>
+    <div style="font-size:11px;color:#0284c7;font-weight:800;margin-top:2px;" id="paDstrTxt">DSTR: 0.0 | CE TS: 0 | PE TS: 0</div>
+  </div>
+  <div class="pa-card">
+    <div class="pa-lbl">INTRADAY VWAP LEVELS</div>
+    <div class="pa-main" style="font-size:12px;color:#10b981;" id="paCeVw">CE VWAP: ₹0.00</div>
+    <div class="pa-main" style="font-size:12px;color:#ef4444;" id="paPeVw">PE VWAP: ₹0.00</div>
+  </div>
+  <div class="pa-card">
+    <div class="pa-lbl">RECENT PRICE-ACTION ALERTS</div>
+    <div class="sig-list" id="paSigList"></div>
+  </div>
+</div>
+
 <div class="kpi-strip">
   <div class="kpi">
-    <div class="kpi-lbl">CALL POC · LTP</div>
-    <div class="kpi-row"><span class="kpi-num" style="color:#10b981;" id="cePocVal">0.00</span><span class="kpi-sub" id="ceLtpVal">₹0.00</span></div>
+    <div class="pa-lbl">CALL POC · LTP</div>
+    <div class="kpi-row"><span class="kpi-num" style="color:#10b981;" id="cePocVal">0.00</span><span style="font-size:11px;font-weight:700;" id="ceLtpVal">₹0.00</span></div>
   </div>
   <div class="kpi">
-    <div class="kpi-lbl">PUT POC · LTP</div>
-    <div class="kpi-row"><span class="kpi-num" style="color:#ef4444;" id="pePocVal">0.00</span><span class="kpi-sub" id="peLtpVal">₹0.00</span></div>
+    <div class="pa-lbl">PUT POC · LTP</div>
+    <div class="kpi-row"><span class="kpi-num" style="color:#ef4444;" id="pePocVal">0.00</span><span style="font-size:11px;font-weight:700;" id="peLtpVal">₹0.00</span></div>
   </div>
   <div class="kpi">
-    <div class="kpi-lbl">STRADDLE TLOC · FLOW</div>
-    <div class="kpi-row"><span class="kpi-num" style="color:#facc15;" id="tlocVal">0.00</span><span class="kpi-sub" id="dexResVal">WAIT</span></div>
+    <div class="pa-lbl">STRADDLE TLOC · FLOW</div>
+    <div class="kpi-row"><span class="kpi-num" style="color:#d97706;" id="tlocVal">0.00</span><span style="font-size:11px;font-weight:800;" id="dexResVal">WAIT</span></div>
   </div>
   <div class="kpi">
-    <div class="kpi-lbl">FULL DAY DOM · CALL (CE)</div>
+    <div class="pa-lbl">FULL DAY DOM · CALL (CE)</div>
     <div class="dom-pills">
       <div class="dom-pill" style="background:#059669;color:#fff;" id="ceAddCell">ADD 0.00</div>
       <div class="dom-pill" style="background:#d97706;color:#000;" id="ceCutCell">CUT 0.00</div>
     </div>
   </div>
   <div class="kpi">
-    <div class="kpi-lbl">FULL DAY DOM · PUT (PE)</div>
+    <div class="pa-lbl">FULL DAY DOM · PUT (PE)</div>
     <div class="dom-pills">
       <div class="dom-pill" style="background:#dc2626;color:#fff;" id="peAddCell">ADD 0.00</div>
       <div class="dom-pill" style="background:#d97706;color:#000;" id="peCutCell">CUT 0.00</div>
@@ -774,14 +1099,59 @@ HTML_PAGE = """<!DOCTYPE html>
   <div class="dex-panel" id="peBox"></div>
 </div>
 
-<div class="flow-bar">
-  <span style="color:#94a3b8;font-weight:800;">FLOW:</span>
-  <div id="flowStrip" style="display:flex;gap:4px;"></div>
+<div class="pwr-section">
+  <div class="tbl-card">
+    <div class="tbl-hdr"><span>📊 5-Strike Option Chain & Sellers SL</span><span style="font-size:11px;color:#64748b;">Auto-Reset Daily @ 09:12 AM IST</span></div>
+    <table class="emp-tbl">
+      <thead><tr><th>Strike</th><th>CE Symbol</th><th>CE SELLERS SL</th><th>CE Trend</th><th>PE Symbol</th><th>PE SELLERS SL</th><th>PE Trend</th><th>Meter</th></tr></thead>
+      <tbody id="chainBody"></tbody>
+    </table>
+  </div>
+
+  <div class="tbl-card">
+    <div class="tbl-hdr">
+      <span>📈 Power History (Last 5 Updates)</span>
+      <button class="btn-rst" style="padding:3px 8px;font-size:11px;" onclick="clearPower()">Clear History</button>
+    </div>
+    <table class="emp-tbl">
+      <thead><tr><th>Time</th><th>Call Power (CE)</th><th>CE Change</th><th>Put Power (PE)</th><th>PE Change</th><th>Sentiment</th></tr></thead>
+      <tbody id="pwrBody"></tbody>
+    </table>
+  </div>
 </div>
 <script>
+function applyTheme(mode) {
+  const isLight = mode !== 'dark';
+  document.body.classList.toggle('light', isLight);
+  const btn = document.getElementById('themeBtn');
+  if (btn) btn.innerText = isLight ? '🌙 Dark' : '☀️ Light';
+}
+function toggleTheme() {
+  const next = document.body.classList.contains('light') ? 'dark' : 'light';
+  localStorage.setItem('empower_theme', next);
+  applyTheme(next);
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+  applyTheme(localStorage.getItem('empower_theme') || 'light');
+  const saved = localStorage.getItem('empower_dhan_token');
+  if (saved) {
+    document.getElementById('tokIn').value = saved;
+    saveToken();
+  }
+});
+
 async function saveToken(){
-  const t = document.getElementById('tokIn').value;
+  const t = document.getElementById('tokIn').value.trim();
+  if (!t) return;
+  localStorage.setItem('empower_dhan_token', t);
   await fetch('/api/token', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({token:t})});
+}
+async function resetSession(){
+  await fetch('/api/reset', {method:'POST'});
+}
+async function clearPower(){
+  await fetch('/api/clear_power', {method:'POST'});
 }
 async function pushCfg(){
   await fetch('/api/config', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({
@@ -794,7 +1164,6 @@ async function pushCfg(){
 function renderDexCol(elId, title, accent, p){
   const el = document.getElementById(elId);
   if (!p) return;
-
   const rowsHtml = (p.rows || []).map(r => {
     const isHit = r.is_ltp && (r.is_trap || r.is_add || r.is_cut);
     let cls = 'l-row';
@@ -802,16 +1171,15 @@ function renderDexCol(elId, title, accent, p){
     else if (r.is_ltp) cls += ' row-ltp';
     else if (r.is_trap) cls += ' row-trap';
 
-    const badge = r.is_add
-      ? `<span class="tag-buy ${r.is_ltp ? 'blink-hit' : ''}">MAX ${r.txt} ▲</span>`
-      : (r.is_cut ? `<span class="tag-sell ${r.is_ltp ? 'blink-hit' : ''}">MAX ${r.txt} ▼</span>` : '');
+    const badge = r.is_add ? `<span class="tag-buy">MAX ${r.txt} ▲</span>` : (r.is_cut ? `<span class="tag-sell">MAX ${r.txt} ▼</span>` : '');
+    const rightTag = r.is_trap ? 'TRAP' : (r.is_add ? 'MAX BUY' : (r.is_cut ? 'MAX SELL' : ''));
+    const rightClr = r.is_trap ? '#ef4444' : (r.is_add ? '#10b981' : '#ef4444');
 
     return `<div class="${cls}" title="${r.tip}">
       <div class="l-left">${r.is_cut ? badge : ''}<div class="bar-neg" style="width:${r.neg_pct}%"></div></div>
       <div class="l-px">${r.px}</div>
       <div class="l-right"><div class="bar-pos" style="width:${r.pos_pct}%"></div>${r.is_add ? badge : ''}</div>
-      <div class="l-val" style="color:${r.is_trap ? '#f87171' : (r.is_add ? '#34d399' : '#f87171')};">${r.is_trap ? 'TRAP' : (r.is_add ? 'MAX BUY' : (r.is_cut ? 'MAX SELL' : ''))}</div>
-
+      <div class="l-val" style="color:${rightClr};">${rightTag}</div>
     </div>`;
   }).join('');
 
@@ -819,8 +1187,8 @@ function renderDexCol(elId, title, accent, p){
     const valStr = (p.tf_nets||{})[k] || '+0';
     const isNeg = valStr.startsWith('-');
     const isZero = valStr === '+0' || valStr === '0';
-    const bg = isZero ? '#1e293b' : (isNeg ? '#991b1b' : '#065f46');
-    const clr = isZero ? '#94a3b8' : '#ffffff';
+    const bg = isZero ? '#334155' : (isNeg ? '#991b1b' : '#065f46');
+    const clr = isZero ? '#cbd5e1' : '#ffffff';
     return `<div class="tf-pill" style="background:${bg};color:${clr};">${k.toUpperCase()}: ${valStr}</div>`;
   }).join('');
 
@@ -831,23 +1199,22 @@ function renderDexCol(elId, title, accent, p){
     <div class="dex-top">
       <div class="dex-title-row">
         <span style="color:${accent};">${title}</span>
-        <span>Net <b style="color:${p.net_txt.startsWith('-')?'#f87171':'#34d399'};">${p.net_txt}</b> · Buy ${p.buy_txt} / Sell ${p.sell_txt}</span>
+        <span>Net <b style="color:${p.net_txt.startsWith('-')?'#ef4444':'#10b981'};">${p.net_txt}</b> · Buy ${p.buy_txt} / Sell ${p.sell_txt}</span>
       </div>
       <div class="dex-meta">
-        <span style="color:#34d399;">▲ Max Buy: ${p.add.band} (${p.add.qty})</span>
-        <span style="color:#f87171;">▼ Max Sell: ${p.cut.band} (${p.cut.qty})</span>
+        <span style="color:#10b981;">▲ Max Buy: ${p.add.band} (${p.add.qty})</span>
+        <span style="color:#ef4444;">▼ Max Sell: ${p.cut.band} (${p.cut.qty})</span>
       </div>
       <div class="trap-banner ${trapHit ? 'blink-hit' : ''}" style="color:${p.trap.clr};border-left:3px solid ${p.trap.clr};">
         <span>${p.trap.status}</span><span>Vol: ${p.trap.vol_txt}</span>
       </div>
     </div>
-    <div class="ladder-scroll">${rowsHtml}</div>
+    <div class="ladder-box">${rowsHtml}</div>
     <div class="dex-foot">
       <div class="stop-bar" style="background:${stopBg};color:#fff;">${p.trap.stop_note}</div>
       <div class="tf-row">${tfs}</div>
     </div>`;
 }
-
 async function poll(){
   try {
     const win = document.getElementById('winSel').value;
@@ -866,9 +1233,23 @@ async function poll(){
     document.getElementById('ceCutCell').innerText = `CUT ${d.ce_dom_full.cut.px.toFixed(2)} (${d.ce_dom_full.cut.qty})`;
     document.getElementById('peAddCell').innerText = `ADD ${d.pe_dom_full.add.px.toFixed(2)} (${d.pe_dom_full.add.qty})`;
     document.getElementById('peCutCell').innerText = `CUT ${d.pe_dom_full.cut.px.toFixed(2)} (${d.pe_dom_full.cut.qty})`;
-
     document.getElementById('dexResVal').innerText = d.dex.result;
-    document.getElementById('dexResVal').style.color = d.dex.clr || '#cbd5e1';
+    document.getElementById('dexResVal').style.color = d.dex.clr || '#64748b';
+
+    if (d.pa){
+      document.getElementById('paStatusCard').style.background = d.pa.status_bg || '#334155';
+      document.getElementById('paStatusTxt').innerText = d.pa.status;
+      document.getElementById('paTradeSub').innerText = d.pa.active_dir !== 0
+        ? `${d.pa.entry_time} · ${d.pa.side} @ ₹${d.pa.entry_px} | Swing SL: ₹${d.pa.sl_px}`
+        : `Watching for Green Candle + TS Breakout`;
+      document.getElementById('paSrTxt').innerText = `RES: ${d.pa.res} ${d.pa.near_res?'🚨':''} · SUP: ${d.pa.sup} ${d.pa.near_sup?'🚨':''}`;
+      document.getElementById('paDstrTxt').innerText = `DSTR: ${d.pa.dstr} | CE TS: ${d.pa.ce_ts} | PE TS: ${d.pa.pe_ts}`;
+      document.getElementById('paCeVw').innerText = `CE VWAP: ₹${d.pa.ce_vwap}`;
+      document.getElementById('paPeVw').innerText = `PE VWAP: ₹${d.pa.pe_vwap}`;
+      document.getElementById('paSigList').innerHTML = (d.pa.signals || []).map(s =>
+        `<span class="sig-pill" style="background:${s.clr};">${s.t} · ${s.txt}</span>`
+      ).join('');
+    }
 
     const expSel = document.getElementById('expSel');
     if (d.expiries && d.expiries.length && expSel.options.length !== d.expiries.length){
@@ -880,9 +1261,30 @@ async function poll(){
     }
     renderDexCol('ceBox', `${d.selected_strike} CE · DEX Profile`, '#10b981', d.ce_panel);
     renderDexCol('peBox', `${d.selected_strike} PE · DEX Profile`, '#ef4444', d.pe_panel);
-    document.getElementById('flowStrip').innerHTML = (d.dex.flow_bars || []).map(b =>
-      `<span class="f-chip" style="background:${b.clr};">${b.t} ${b.res}</span>`
-    ).join('');
+
+    document.getElementById('chainBody').innerHTML = (d.chain_rows || []).map(r => `
+      <tr>
+        <td><b>${r.strike}</b></td>
+        <td>${r.ce_sym}</td>
+        <td class="${r.ce_bull?'sl-bull':'sl-bear'}">${r.ce_sl}</td>
+        <td>${r.ce_bull?'<span class="dot-g">●●●</span>':'<span class="dot-r">●●●</span>'}</td>
+        <td>${r.pe_sym}</td>
+        <td class="${r.pe_bull?'sl-bull':'sl-bear'}">${r.pe_sl}</td>
+        <td>${r.pe_bull?'<span class="dot-g">●●●</span>':'<span class="dot-r">●●●</span>'}</td>
+        <td>${r.meter}</td>
+      </tr>
+    `).join('');
+
+    document.getElementById('pwrBody').innerHTML = (d.power_history || []).map((h, idx) => `
+      <tr>
+        <td><b>${h.time}</b> ${idx===0?'<span style="background:#ef4444;color:#fff;font-size:9px;padding:1px 4px;border-radius:3px;">Latest</span>':''}</td>
+        <td><span class="${h.ce_pos?'badge-pwr-bull':'badge-pwr-bear'}">${h.ce_txt}</span></td>
+        <td>${h.ce_chg}</td>
+        <td><span class="${h.pe_pos?'badge-pwr-bull':'badge-pwr-bear'}">${h.pe_txt}</span></td>
+        <td>${h.pe_chg}</td>
+        <td><span class="${h.sent_bull?'badge-pwr-bull':'badge-pwr-bear'}">${h.sent}</span></td>
+      </tr>
+    `).join('');
   } catch(e){}
 }
 setInterval(poll, 1000);
@@ -895,5 +1297,3 @@ threading.Thread(target=poll_worker, daemon=True).start()
 if __name__ == "__main__":
     port = int(os.environ.get("PORT", 5000))
     app.run(host="0.0.0.0", port=port, debug=False)
-
-
