@@ -93,9 +93,9 @@ def perform_session_reset(reason="Manual Reset"):
     with lock:
         for leg in ("ce", "pe"):
             state[f"{leg}_vp"].clear()
-            state[f"{leg}_book_dom"].clear()
             state[f"{leg}_poc"] = 0.0
             state[f"{leg}_last_vol"] = 0
+            state[f"{leg}_book_dom"].clear()
             for tf_k in ("2m", "5m", "15m", "30m", "60m", "day"):
                 state[f"{leg}_dom"][tf_k].clear()
                 state[f"{leg}_buy_tf"][tf_k].clear()
@@ -544,7 +544,7 @@ def update_5_strike_chain(idx_name, center_st, s_map):
             "meter": f"{abs(c_ltp - p_ltp):.2f}"
         })
 
-    # True Call Power & Put Power = Pure Rolling 15m Trade OrderPrint Delta (zero order-book inflation)
+    # True Call Power & Put Power = Rolling 15m Pure Trade OrderPrint Delta of Selected Strike
     tot_ce_pwr = int(sum(state["ce_dom"]["15m"].values()))
     tot_pe_pwr = int(sum(state["pe_dom"]["15m"].values()))
 
@@ -697,7 +697,7 @@ def seed_selected_strike(cfg, pair, now_ist):
         state["pe_buy_tf"], state["pe_sell_tf"] = pe_buy_tf, pe_sell_tf
         state["max_ce_vol"], state["max_pe_vol"] = max_ce_vol, max_pe_vol
         state["pa"] = pa_res
-        state["chart_data"] = chart_pts[-380:]
+        state["chart_data"] = chart_pts
         last_flow = flow_bars[-1] if flow_bars else {"res": "NO DATA", "clr": "#64748b"}
         state["dex_summary"] = {
             "ce_net": fmt_k(tot_ce_dex), "pe_net": fmt_k(tot_pe_dex),
@@ -794,8 +794,6 @@ def process_live_tick(pkt, step_sz):
                     cd[-1] = pt
                 else:
                     cd.append(pt)
-                    if len(cd) > 380:
-                        cd.pop(0)
 
         if ltp > 0 and true_qty > 0:
             px_key = f"{round(ltp / step_sz) * step_sz:.2f}"
@@ -831,7 +829,7 @@ def process_live_tick(pkt, step_sz):
             for px in set(cb) | set(pb) | set(ca) | set(pa):
                 book_diff = (cb.get(px, 0) - pb.get(px, 0)) - (ca.get(px, 0) - pa.get(px, 0))
                 if book_diff != 0:
-                    bk = state.setdefault(f"{leg}_book_dom", {})
+                    bk = state[f"{leg}_book_dom"]
                     bk[px] = bk.get(px, 0) + book_diff
         if cb or ca:
             prev_books[f"{leg}_bid"], prev_books[f"{leg}_ask"] = cb, ca
@@ -987,7 +985,7 @@ HTML_PAGE = """<!DOCTYPE html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>eMpower · OptionStar-Style Unified Terminal</title>
+<title>eMpower · Frozen Unified OptionStar Terminal</title>
 <style>
   * { box-sizing: border-box; }
   body { margin:0; font-family:'Segoe UI',Inter,Arial,sans-serif; background:#0b0f17; color:#f1f5f9; }
@@ -997,7 +995,7 @@ HTML_PAGE = """<!DOCTYPE html>
   }
   .blink-hit { animation: blinkPulse 0.75s infinite; font-weight:900 !important; border-radius:4px; padding:1px 4px; }
 
-  .os-ribbon { display:grid; grid-template-columns:1fr 1fr 1.15fr 1.15fr 1.15fr 1.1fr 1.3fr; gap:8px; padding:8px 12px; background:#111827; border-bottom:1px solid #1f2937; }
+  .os-ribbon { display:grid; grid-template-columns:1fr 1fr 1.1fr 1.1fr 1.1fr 1.1fr 1.3fr; gap:8px; padding:8px 12px; background:#111827; border-bottom:1px solid #1f2937; }
   .os-card { background:#1e293b; border:1px solid #334155; border-radius:6px; padding:6px 8px; text-align:center; display:flex; flex-direction:column; justify-content:center; }
   .os-lbl { font-size:10px; font-weight:800; color:#94a3b8; text-transform:uppercase; }
   .os-big { font-size:20px; font-weight:900; margin-top:2px; }
@@ -1015,14 +1013,14 @@ HTML_PAGE = """<!DOCTYPE html>
   .btn-tok { background:#3b82f6; color:#fff; text-decoration:none; padding:5px 8px; border-radius:5px; font-size:12px; font-weight:800; }
   .live-tag { background:#1d4ed8; color:#fff; padding:4px 8px; border-radius:5px; font-weight:800; font-size:11px; }
 
-  .pa-bar { display:grid; grid-template-columns:1.3fr 1fr 1fr 1.4fr; gap:8px; padding:6px 12px; }
+  /* Compact 3-Card Price Action + Blinking VWAP Strip (No Duplicate Alert Clutter) */
+  .pa-bar { display:grid; grid-template-columns:1.4fr 1.1fr 1.1fr; gap:8px; padding:6px 12px; }
   .pa-card { background:#111827; border:1px solid #1e293b; border-radius:6px; padding:6px 10px; }
   .pa-main { font-size:13px; font-weight:900; margin-top:2px; }
-  .sig-list { display:flex; gap:4px; flex-wrap:wrap; margin-top:3px; }
-  .sig-pill { font-size:10px; font-weight:800; padding:2px 6px; border-radius:4px; color:#000; }
-  .os-workspace { display:grid; grid-template-columns:1.05fr 1fr; gap:10px; padding:0 12px 10px; }
+  .os-workspace { display:grid; grid-template-columns:1.1fr 1fr; gap:10px; padding:0 12px 10px; }
   .chart-wrap { background:#111827; border:1px solid #1f2937; border-radius:8px; padding:8px; display:flex; flex-direction:column; justify-content:space-between; }
-  .chart-wrap.popped { position:fixed; top:3vh; left:3vw; width:94vw; height:94vh; z-index:9999; box-shadow:0 0 0 100vmax rgba(0,0,0,0.78); }
+  .chart-wrap.popped { position:fixed; inset:10px; z-index:9999; box-shadow:0 0 40px #000000cc; border:2px solid #3b82f6; }
+  .chart-wrap.popped #paChart { height: calc(100vh - 135px) !important; }
   .dom-float-grid { display:grid; grid-template-columns:repeat(4, 1fr); gap:6px; margin-top:8px; }
   .dom-box-item { padding:5px 6px; border-radius:5px; font-size:11px; font-weight:900; text-align:center; color:#fff; }
 
@@ -1063,7 +1061,6 @@ HTML_PAGE = """<!DOCTYPE html>
   .badge-pwr-bull { background:#16a34a; color:#fff; padding:3px 8px; border-radius:4px; font-weight:900; display:inline-block; }
   .badge-pwr-bear { background:#dc2626; color:#fff; padding:3px 8px; border-radius:4px; font-weight:900; display:inline-block; }
 
-  /* Light Theme Overrides (Default) */
   body.light { background:#f1f5f9; color:#0f172a; }
   body.light .os-ribbon { background:#ffffff; border-bottom:1px solid #cbd5e1; }
   body.light .os-card { background:#ffffff; border:1px solid #cbd5e1; color:#0f172a; }
@@ -1079,8 +1076,7 @@ HTML_PAGE = """<!DOCTYPE html>
 
   @media (max-width: 1024px) {
     .os-ribbon { grid-template-columns:repeat(2, 1fr); }
-    .pa-bar { grid-template-columns:1fr 1fr; }
-    .os-workspace, .dex-grid { grid-template-columns:1fr; }
+    .pa-bar, .os-workspace, .dex-grid { grid-template-columns:1fr; }
     .dom-float-grid { grid-template-columns:1fr 1fr; }
   }
 </style>
@@ -1154,31 +1150,26 @@ HTML_PAGE = """<!DOCTYPE html>
     <div style="font-size:11px;color:#0284c7;font-weight:800;margin-top:2px;" id="paTsTxt">CE TS: 0 | PE TS: 0</div>
   </div>
   <div class="pa-card">
-    <div class="os-lbl">INTRADAY VWAP LEVELS (APPROACH BLINK)</div>
-    <div class="pa-main" id="paCeVw">CE VWAP: ₹0.00</div>
-    <div class="pa-main" id="paPeVw">PE VWAP: ₹0.00</div>
-  </div>
-  <div class="pa-card">
-    <div class="os-lbl">LATEST PRICE-ACTION ALERTS</div>
-    <div class="sig-list" id="paSigList"></div>
+    <div class="os-lbl">INTRADAY VWAP LEVELS (BLINKS ON TOUCH)</div>
+    <div class="pa-main" style="color:#10b981;" id="paCeVw">CE VWAP: ₹0.00</div>
+    <div class="pa-main" style="color:#ef4444;" id="paPeVw">PE VWAP: ₹0.00</div>
   </div>
 </div>
 
 <div class="os-workspace">
-  <div class="chart-wrap" id="chartWrapBox">
-    <div style="flex:1;display:flex;flex-direction:column;">
+  <div class="chart-wrap" id="chartCardWrap">
+    <div>
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:6px;">
         <span style="font-weight:900;font-size:13px;">📈 Live CALL (CE) vs PUT (PE) Chart</span>
-        <div style="display:flex;gap:8px;align-items:center;font-size:11px;font-weight:800;">
-          <label><input type="checkbox" id="chkPoc" checked> POC</label>
-          <label><input type="checkbox" id="chkDom" checked> DOM/DEX Blink</label>
+        <div style="display:flex;align-items:center;gap:8px;font-size:11px;font-weight:800;">
+          <label><input type="checkbox" id="chkPoc" checked> POC/DOM/DEX</label>
           <label><input type="checkbox" id="chkStr"> Straddle</label>
           <label><input type="checkbox" id="chkVw"> VWAP</label>
-          <button id="popBtn" onclick="togglePopChart()" style="padding:3px 7px;background:#2563eb;color:#fff;border:none;">⤢ Pop Out</button>
+          <button id="popBtn" onclick="togglePopChart()" style="padding:2px 7px;font-size:11px;background:#2563eb;color:#fff;border:none;">⛶ Pop Out</button>
         </div>
       </div>
-      <div id="chartScrollWrap" style="width:100%;flex:1;overflow-x:auto;border:1px solid #cbd5e144;border-radius:4px;">
-        <canvas id="paChart" style="height:275px;display:block;"></canvas>
+      <div id="chartScrollWrap" style="width:100%;overflow-x:auto;border:1px solid #cbd5e144;border-radius:4px;">
+        <canvas id="paChart" style="height:285px;display:block;"></canvas>
       </div>
     </div>
     <div class="dom-float-grid">
@@ -1216,19 +1207,13 @@ HTML_PAGE = """<!DOCTYPE html>
   </div>
 </div>
 <script>
-let lastChartData = null;
-
 function togglePopChart(){
-  const box = document.getElementById('chartWrapBox');
+  const wrap = document.getElementById('chartCardWrap');
   const btn = document.getElementById('popBtn');
-  const cvs = document.getElementById('paChart');
-  const isPop = box.classList.toggle('popped');
-  btn.innerText = isPop ? '⤡ Pop In' : '⤢ Pop Out';
-  cvs.style.height = isPop ? '76vh' : '275px';
+  const isPopped = wrap.classList.toggle('popped');
+  btn.innerText = isPopped ? '🗗 Pop In' : '⛶ Pop Out';
   document.getElementById('chartScrollWrap').dataset.scrolled = '';
-  if (lastChartData) drawPaChart(lastChartData);
 }
-
 function applyTheme(mode) {
   const isLight = mode !== 'dark';
   document.body.classList.toggle('light', isLight);
@@ -1267,16 +1252,15 @@ async function pushCfg(){
   })});
 }
 function drawPaChart(d){
-  lastChartData = d;
   const cvs = document.getElementById('paChart');
   const wrap = document.getElementById('chartScrollWrap');
   if (!cvs || !wrap || !d.chart || d.chart.length < 2) return;
   const isLight = document.body.classList.contains('light');
+  const isPopped = document.getElementById('chartCardWrap').classList.contains('popped');
   const dpr = window.devicePixelRatio || 1;
   const pts = d.chart;
-  const isPop = document.getElementById('chartWrapBox').classList.contains('popped');
-  const h = isPop ? Math.max(420, Math.floor(window.innerHeight * 0.75)) : 275;
   const w = Math.max(wrap.clientWidth, pts.length * 11);
+  const h = isPopped ? Math.max(360, window.innerHeight - 140) : 285;
   cvs.style.width = w + 'px';
   cvs.style.height = h + 'px';
   if (cvs.width !== w * dpr || cvs.height !== h * dpr){ cvs.width = w * dpr; cvs.height = h * dpr; }
@@ -1285,10 +1269,11 @@ function drawPaChart(d){
   ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   ctx.clearRect(0, 0, w, h);
 
-  const showPoc = document.getElementById('chkPoc').checked;
-  const showDom = document.getElementById('chkDom').checked;
-  const showStr = document.getElementById('chkStr').checked;
-  const showVw  = document.getElementById('chkVw').checked;
+  const showLevels = document.getElementById('chkPoc').checked;
+  const showStr    = document.getElementById('chkStr').checked;
+  const showVw     = document.getElementById('chkVw').checked;
+  const blinkOn    = Math.floor(Date.now() / 500) % 2 === 0;
+  const tol        = d.index === 'SENSEX' ? 6.0 : 2.0;
 
   let vals = [];
   pts.forEach(p => {
@@ -1296,12 +1281,15 @@ function drawPaChart(d){
     if (showStr) vals.push(p.str);
     if (showVw) vals.push(p.vwap);
   });
-  if (showPoc && d.ce_poc > 0) vals.push(d.ce_poc);
-  if (showPoc && d.pe_poc > 0) vals.push(d.pe_poc);
+  if (showLevels){
+    [d.ce_poc, d.pe_poc, d.ce_dom_full?.add?.px, d.pe_dom_full?.add?.px, d.ce_panel?.trap?.stop_px, d.pe_panel?.trap?.stop_px].forEach(v => {
+      if (v && v > 0) vals.push(v);
+    });
+  }
 
   const minV = Math.min(...vals) * 0.96;
   const maxV = Math.max(...vals) * 1.04;
-  const padL = 12, padR = 64, padT = 22, padB = 24;
+  const padL = 12, padR = 76, padT = 22, padB = 24;
   const cw = w - padL - padR, ch = h - padT - padB;
   const toX = i => padL + (i / (pts.length - 1)) * cw;
   const toY = v => padT + (1 - (v - minV) / Math.max(maxV - minV, 0.1)) * ch;
@@ -1340,37 +1328,30 @@ function drawPaChart(d){
   if (showStr) drawLine('str', isLight ? '#0f172a' : '#ffffff', 1.5);
   if (showVw)  drawLine('vwap', '#eab308', 1.5);
 
-  const pulse = Math.floor(Date.now() / 500) % 2 === 0;
-  const drawZoneLine = (val, livePx, baseClr, tag) => {
-    if (!val || val < minV || val > maxV) return;
-    const isTouch = livePx > 0 && Math.abs(livePx - val) <= 1.25;
-    const clr = isTouch ? (pulse ? '#facc15' : '#2563eb') : baseClr;
+  // Dotted POC, DOM & DEX Trap Lines (Blinks Gold When CE or PE LTP Touches Level)
+  const drawTouchLevel = (val, baseClr, tag, legLtp) => {
+    if (!val || val <= 0) return;
+    const isHit = Math.abs(legLtp - val) <= tol;
+    const clr = (isHit && blinkOn) ? '#facc15' : baseClr;
     const y = toY(val);
-    ctx.save();
-    ctx.setLineDash([5, 4]);
-    ctx.strokeStyle = clr;
-    ctx.lineWidth = isTouch ? 2.4 : 1.3;
+    ctx.save(); ctx.setLineDash([4, 3]); ctx.strokeStyle = clr; ctx.lineWidth = isHit ? 2.4 : 1.3;
     ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
     ctx.restore();
-    ctx.fillStyle = clr;
-    ctx.fillRect(w - padR + 2, y - 8, 60, 15);
-    ctx.fillStyle = (isTouch && pulse) ? '#000' : '#fff';
+    ctx.fillStyle = clr; ctx.fillRect(w - padR + 2, y - 7, 72, 14);
+    ctx.fillStyle = (isHit && blinkOn) ? '#000' : '#fff';
     ctx.fillText(`${tag} ${val.toFixed(1)}`, w - padR + 4, y + 3);
   };
 
-  if (showPoc){
-    drawZoneLine(d.ce_poc, d.ce_ltp, '#059669', 'POC');
-    drawZoneLine(d.pe_poc, d.pe_ltp, '#dc2626', 'POC');
-  }
-  if (showDom && d.ce_dom_full && d.pe_dom_full){
-    drawZoneLine(d.ce_dom_full.add.px, d.ce_ltp, '#0d9488', 'DOM');
-    drawZoneLine(d.pe_dom_full.add.px, d.pe_ltp, '#e11d48', 'DOM');
-    if (d.ce_panel && d.ce_panel.trap && d.ce_panel.trap.stop_px > 0)
-      drawZoneLine(d.ce_panel.trap.stop_px, d.ce_ltp, '#7c3aed', 'DEX');
-    if (d.pe_panel && d.pe_panel.trap && d.pe_panel.trap.stop_px > 0)
-      drawZoneLine(d.pe_panel.trap.stop_px, d.pe_ltp, '#7c3aed', 'DEX');
+  if (showLevels){
+    drawTouchLevel(d.ce_poc, '#059669', 'CE POC', d.ce_ltp);
+    drawTouchLevel(d.pe_poc, '#dc2626', 'PE POC', d.pe_ltp);
+    drawTouchLevel(d.ce_dom_full?.add?.px, '#0d9488', 'CE DOM', d.ce_ltp);
+    drawTouchLevel(d.pe_dom_full?.add?.px, '#e11d48', 'PE DOM', d.pe_ltp);
+    drawTouchLevel(d.ce_panel?.trap?.stop_px, '#7c3aed', 'CE DEX', d.ce_ltp);
+    drawTouchLevel(d.pe_panel?.trap?.stop_px, '#c026d3', 'PE DEX', d.pe_ltp);
   }
 
+  // Render All Full Signal Pill Labels Directly on Chart
   const idxByTime = {};
   pts.forEach((p, i) => idxByTime[p.t] = i);
   ctx.font = 'bold 10px Segoe UI, sans-serif';
@@ -1383,7 +1364,7 @@ function drawPaChart(d){
     const x = toX(i);
     const labelTxt = `${s.t} · ${s.txt}`;
     const tw = ctx.measureText(labelTxt).width + 10;
-    const boxY = isExit ? baseY - 22 - (sIdx % 2) * 16 : baseY + 8 + (sIdx % 2) * 16;
+    const boxY = isExit ? Math.max(4, baseY - 22 - (sIdx % 2) * 16) : Math.min(h - 38, baseY + 8 + (sIdx % 2) * 16);
 
     ctx.fillStyle = s.clr;
     ctx.beginPath(); ctx.arc(x, baseY, 4, 0, Math.PI * 2); ctx.fill();
@@ -1483,27 +1464,43 @@ async function poll(){
       document.getElementById('paTsTxt').innerText = `CE TS: ${d.pa.ce_ts} | PE TS: ${d.pa.pe_ts}`;
       document.getElementById('dstrTopTxt').innerText = `DSTR: ${d.pa.dstr}`;
 
-      // VWAP Status with UP/DOWN Arrow + Blinking Approach Highlight
-      const ceVwEl = document.getElementById('paCeVw');
-      const peVwEl = document.getElementById('paPeVw');
-      if (d.pa.ce_vwap > 0 && d.ce_ltp > 0){
-        const ceAbove = d.ce_ltp >= d.pa.ce_vwap;
-        const ceNear = Math.abs(d.ce_ltp - d.pa.ce_vwap) / d.pa.ce_vwap <= 0.015;
-        ceVwEl.innerText = `CE VWAP: ₹${d.pa.ce_vwap.toFixed(2)} ${ceAbove ? '▲ ABOVE' : '▼ BELOW'}`;
-        ceVwEl.style.color = ceAbove ? '#10b981' : '#ef4444';
-        ceVwEl.classList.toggle('blink-hit', ceNear);
-      }
-      if (d.pa.pe_vwap > 0 && d.pe_ltp > 0){
-        const peAbove = d.pe_ltp >= d.pa.pe_vwap;
-        const peNear = Math.abs(d.pe_ltp - d.pa.pe_vwap) / d.pa.pe_vwap <= 0.015;
-        peVwEl.innerText = `PE VWAP: ₹${d.pa.pe_vwap.toFixed(2)} ${peAbove ? '▲ ABOVE' : '▼ BELOW'}`;
-        peVwEl.style.color = peAbove ? '#10b981' : '#ef4444';
-        peVwEl.classList.toggle('blink-hit', peNear);
-      }
+      // VWAP Box with ▲/▼ Arrow + Blinking Highlight When LTP Approaches VWAP
+      const vwTol = d.index === 'SENSEX' ? 6.0 : 2.0;
+      const ceEl = document.getElementById('paCeVw');
+      const peEl = document.getElementById('paPeVw');
+      const ceAbove = d.ce_ltp >= d.pa.ce_vwap;
+      const peAbove = d.pe_ltp >= d.pa.pe_vwap;
+      const ceNearVw = d.pa.ce_vwap > 0 && Math.abs(d.ce_ltp - d.pa.ce_vwap) <= vwTol;
+      const peNearVw = d.pa.pe_vwap > 0 && Math.abs(d.pe_ltp - d.pa.pe_vwap) <= vwTol;
 
-      // Show only latest 3 signals in top bar (all historical signals draw on scrollable chart)
-      document.getElementById('paSigList').innerHTML = (d.pa.signals || []).slice(0, 3).map(s =>
-        `<span class="sig-pill" style="background:${s.clr};">${s.t} · ${s.txt}</span>`
-      ).join('');
+      ceEl.innerText = `CE VWAP: ₹${d.pa.ce_vwap.toFixed(2)} ${ceAbove ? '▲ (LTP Above)' : '▼ (LTP Below)'}`;
+      ceEl.style.color = ceAbove ? '#10b981' : '#ef4444';
+      ceEl.className = ceNearVw ? 'pa-main blink-hit' : 'pa-main';
+
+      peEl.innerText = `PE VWAP: ₹${d.pa.pe_vwap.toFixed(2)} ${peAbove ? '▲ (LTP Above)' : '▼ (LTP Below)'}`;
+      peEl.style.color = peAbove ? '#10b981' : '#ef4444';
+      peEl.className = peNearVw ? 'pa-main blink-hit' : 'pa-main';
     }
     drawPaChart(d);
+    document.getElementById('pwrBody').innerHTML = (d.power_history || []).map((h, idx) => `
+      <tr>
+        <td><b>${h.time}</b> ${idx===0?'<span style="background:#ef4444;color:#fff;font-size:9px;padding:1px 4px;border-radius:3px;">Latest</span>':''}</td>
+        <td><span class="${h.ce_pos?'badge-pwr-bull':'badge-pwr-bear'}">${h.ce_txt}</span></td>
+        <td>${h.ce_chg}</td>
+        <td><span class="${h.pe_red?'badge-pwr-bear':'badge-pwr-bull'}">${h.pe_txt}</span></td>
+        <td>${h.pe_chg}</td>
+        <td><span class="${h.sent_bull?'badge-pwr-bull':'badge-pwr-bear'}">${h.sent}</span></td>
+      </tr>
+    `).join('');
+  } catch(e){}
+}
+setInterval(poll, 1000);
+</script>
+</body>
+</html>"""
+
+threading.Thread(target=poll_worker, daemon=True).start()
+
+if __name__ == "__main__":
+    port = int(os.environ.get("PORT", 5000))
+    app.run(host="0.0.0.0", port=port, debug=False)
