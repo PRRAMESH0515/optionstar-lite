@@ -160,10 +160,17 @@ def build_dex_panel(dom_bucket, buy_bucket, sell_bucket, all_tf_dom, ltp, base_t
             "stop_note": f"🛑 TRAP STOP: ₹{stop_lvl:.2f} (Drop below breaks bull trap)"
         }
 
-    near = [x for x in items if abs(x[0] - ltp) <= band_step * 14] or items[:26]
-    #max_side = max([max(grouped_buy.get(p, 0.0), grouped_sell.get(p, 0.0)) for p, _ in near[:26]], default=1.0)
-    max_abs = max((abs(v) for _, v in near[:26]), default=1)
+    above_ltp = [x for x in items if x[0] > ltp][-12:]
+    at_below  = [x for x in items if x[0] <= ltp][:12]
+    near = above_ltp + at_below
+    if not near:
+        near = items[:24]
 
+    abs_sorted = sorted([abs(v) for _, v in near if v != 0], reverse=True)
+    if len(abs_sorted) >= 2 and abs_sorted[0] > abs_sorted[1] * 4:
+        max_abs = max(abs_sorted[1], 1)
+    else:
+        max_abs = max(abs_sorted[0], 1) if abs_sorted else 1
 
     rows = []
     for px, val in near[:26]:
@@ -699,8 +706,8 @@ HTML_PAGE = """<!DOCTYPE html>
   .bar-pos { background:#10b981; height:100%; border-radius:0 2px 2px 0; }
   .l-px { text-align:center; font-size:12px; font-weight:800; color:#e2e8f0; border-left:1px solid #334155; border-right:1px solid #334155; }
   .l-val { text-align:right; font-size:11px; font-weight:700; color:#94a3b8; }
-  .tag-buy { background:#059669; color:#fff; font-size:10px; font-weight:900; padding:1px 5px; border-radius:3px; white-space:nowrap; z-index:2; }
-  .tag-sell { background:#dc2626; color:#fff; font-size:10px; font-weight:900; padding:1px 5px; border-radius:3px; white-space:nowrap; z-index:2; }
+  .tag-buy { position:absolute; left:4px; background:#059669ee; color:#fff; font-size:10px; font-weight:900; padding:0 5px; border-radius:3px; white-space:nowrap; z-index:2; }
+  .tag-sell { position:absolute; right:4px; background:#dc2626ee; color:#fff; font-size:10px; font-weight:900; padding:0 5px; border-radius:3px; white-space:nowrap; z-index:2; }
   .row-ltp { background:#facc15 !important; color:#000 !important; border-radius:3px; }
   .row-ltp .l-px, .row-ltp .l-val { color:#000 !important; font-weight:900; }
   .row-trap { background:#7f1d1d55; border:1px dashed #ef4444; }
