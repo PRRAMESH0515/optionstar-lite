@@ -50,9 +50,11 @@ state = {
         "ce_vwap": 0.0, "pe_vwap": 0.0, "res": 0.0, "sup": 0.0,
         "near_res": False, "near_sup": False, "signals": []
     },
+    "chart_data": [],
     "chain_rows": [],
     "power_history": [],
     "last_pwr_snap": 0.0,
+    "market_trend": {"label": "WAIT", "is_bearish": False, "ce_dots": [], "pe_dots": [], "ce_cnt": "(0G/0R)", "pe_cnt": "(0G/0R)"},
 }
 
 prev_books = {"ce_bid": {}, "ce_ask": {}, "pe_bid": {}, "pe_ask": {}}
@@ -98,6 +100,7 @@ def perform_session_reset(reason="Manual Reset"):
                 state[f"{leg}_sell_tf"][tf_k].clear()
         state["str_vp"].clear()
         state["str_tloc"] = 0.0
+        state["chart_data"].clear()
         state["power_history"].clear()
         state["last_pwr_snap"] = 0.0
         state["pa"] = {
@@ -467,8 +470,10 @@ def init_index(idx_name):
                         "ce_id": ce_id, "pe_id": pe_id,
                         "ce_ltp": float(ce_obj.get("last_price", 0) or 0),
                         "pe_ltp": float(pe_obj.get("last_price", 0) or 0),
-                        "ce_oi": int(ce_obj.get("oi", 0) or 0),
-                        "pe_oi": int(pe_obj.get("oi", 0) or 0),
+                        "ce_open": float(ce_obj.get("open", 0) or ce_obj.get("last_price", 0) or 0),
+                        "pe_open": float(pe_obj.get("open", 0) or pe_obj.get("last_price", 0) or 0),
+                        "ce_delta": 0, "pe_delta": 0,
+                        "ce_last_vol": 0, "pe_last_vol": 0,
                     }
             if st_dict:
                 exp_map[exp_dt] = st_dict
@@ -493,7 +498,8 @@ def init_index(idx_name):
                 state["selected_strike"] = atm if atm in strikes else (strikes[len(strikes) // 2] if strikes else atm)
             state["last_update"] = f"Exp: {chosen_exp} ({len(strikes)} strikes)"
 
-        update_5_strike_chain(idx_name, atm, chosen_map)
+        center_st = state["selected_strike"] or atm
+        update_5_strike_chain(idx_name, center_st, chosen_map)
         pair = chosen_map.get(str(state["selected_strike"]))
         if pair:
             seed_selected_strike(cfg, pair, now_ist)
@@ -501,26 +507,43 @@ def init_index(idx_name):
         with lock:
             state["last_update"] = f"OC Err: {e}"
 
-def update_5_strike_chain(idx_name, atm, s_map):
+def update_5_strike_chain(idx_name, center_st, s_map):
     cfg = INDEX_CFG[idx_name]
     step = cfg["step"]
     rows = []
-    tot_ce_pwr = tot_pe_pwr = 0
+    tot_ce_pwr = 0
+    tot_pe_pwr = 0
+    ce_dots_list = []
+    pe_dots_list = []
 
     for k in range(-2, 3):
-        st = atm + k * step
+        st = center_st + k * step
         info = s_map.get(str(st), {})
         c_ltp = float(info.get("ce_ltp", 0))
         p_ltp = float(info.get("pe_ltp", 0))
-        c_oi = int(info.get("ce_oi", 0))
-        p_oi = int(info.get("pe_oi", 0))
-        c_sl = round(c_ltp * 1.18 + (5.0 if idx_name == "NIFTY" else 15.0), 2) if c_ltp > 0 else 0.0
-        p_sl = round(p_ltp * 1.18 + (5.0 if idx_name == "NIFTY" else 15.0), 2) if p_ltp > 0 else 0.0
+        c_open = float(info.get("ce_open", c_ltp) or c_ltp)
+        p_open = float(info.get("pe_open", p_ltp) or p_ltp)
+        c_del = int(info.get("ce_delta", 0))
+        p_del = int(info.get("pe_delta", 0))
 
-        c_bull = (c_ltp > p_ltp)
-        p_bull = (p_ltp > c_ltp)
-        tot_ce_pwr += int(c_oi * 0.1 + c_ltp * 50)
-        tot_pe_pwr += int(p_oi * 0.1 + p_ltp * 50)
+        if st == state["selected_strike"]:
+            dom_c = int(sum(state["ce_dom"]["day"].values()))
+            dom_p = int(sum(state["pe_dom"]["day"].values()))
+            if dom_c != 0:
+                c_del = dom_c
+            if dom_p != 0:
+                p_del = dom_p
+
+        c_bull = (c_del > 0) if c_del != 0 else (c_ltp >= c_open)
+        p_bull = (p_del > 0) if p_del != 0 else (p_ltp >= p_open)
+        ce_dots_list.append(c_bull)
+        pe_dots_list.append(p_bull)
+
+        tot_ce_pwr += c_del
+        tot_pe_pwr += p_del
+
+        c_sl = round(max(c_open, c_ltp) * 1.12 + (4.0 if idx_name == "NIFTY" else 12.0), 2) if c_ltp > 0 else 0.0
+        p_sl = round(max(p_open, p_ltp) * 1.12 + (4.0 if idx_name == "NIFTY" else 12.0), 2) if p_ltp > 0 else 0.0
 
         rows.append({
             "strike": st,
@@ -532,25 +555,38 @@ def update_5_strike_chain(idx_name, atm, s_map):
             "meter": f"{abs(c_ltp - p_ltp):.2f}"
         })
 
+    ce_g = sum(1 for x in ce_dots_list if x)
+    ce_r = 5 - ce_g
+    pe_g = sum(1 for x in pe_dots_list if x)
+    pe_r = 5 - pe_g
+    is_bearish = (pe_g > ce_g) or (tot_pe_pwr > tot_ce_pwr)
+
     now_ts = time.time()
     with lock:
         state["chain_rows"] = rows
-        if now_ts - state["last_pwr_snap"] >= 20 and (tot_ce_pwr > 0 or tot_pe_pwr > 0):
+        state["market_trend"] = {
+            "label": "🐻📉 BEARISH" if is_bearish else "🐂📈 BULLISH",
+            "is_bearish": is_bearish,
+            "ce_dots": ce_dots_list, "pe_dots": pe_dots_list,
+            "ce_cnt": f"({ce_g}G/{ce_r}R)", "pe_cnt": f"({pe_g}G/{pe_r}R)"
+        }
+        if now_ts - state["last_pwr_snap"] >= 20 and (tot_ce_pwr != 0 or tot_pe_pwr != 0):
             state["last_pwr_snap"] = now_ts
             hist = state["power_history"]
             prev_ce = hist[0]["ce_raw"] if hist else tot_ce_pwr
             prev_pe = hist[0]["pe_raw"] if hist else tot_pe_pwr
-            ce_chg = ((tot_ce_pwr - prev_ce) / max(prev_ce, 1)) * 100.0 if hist else 0.0
-            pe_chg = ((tot_pe_pwr - prev_pe) / max(prev_pe, 1)) * 100.0 if hist else 0.0
+            ce_chg = ((tot_ce_pwr - prev_ce) / max(abs(prev_ce), 1)) * 100.0 if hist else 0.0
+            pe_chg = ((tot_pe_pwr - prev_pe) / max(abs(prev_pe), 1)) * 100.0 if hist else 0.0
             sent = "Put Buyers Rising" if tot_pe_pwr > tot_ce_pwr else "Call Buyers Rising"
             hist.insert(0, {
                 "time": datetime.now(IST).strftime("%I:%M:%S %p"),
                 "ce_raw": tot_ce_pwr, "pe_raw": tot_pe_pwr,
                 "ce_txt": fmt_indian(tot_ce_pwr), "pe_txt": fmt_indian(tot_pe_pwr),
-                "ce_pos": tot_ce_pwr >= tot_pe_pwr, "pe_pos": tot_pe_pwr >= tot_ce_pwr,
+                "ce_pos": tot_ce_pwr >= 0,
+                "pe_red": tot_pe_pwr > 0,
                 "ce_chg": "n/a" if not hist else f"({ce_chg:+.2f}%)",
                 "pe_chg": "n/a" if not hist else f"({pe_chg:+.2f}%)",
-                "sent": sent, "sent_bull": tot_ce_pwr >= tot_pe_pwr
+                "sent": sent, "sent_bull": tot_ce_pwr > tot_pe_pwr
             })
             state["power_history"] = hist[:5]
 def seed_selected_strike(cfg, pair, now_ist):
@@ -585,11 +621,13 @@ def seed_selected_strike(cfg, pair, now_ist):
     str_vp = {}
     flow_bars = []
     pa_bars = []
+    chart_pts = []
 
     max_ce_vol = max_pe_vol = -1.0
     best_ce_poc = best_pe_poc = 0.0
     ce_ltp = pe_ltp = 0.0
     tot_ce_dex = tot_pe_dex = 0
+    s_pv = s_v = 0.0
 
     valid_indices = []
     for i in range(n):
@@ -608,6 +646,12 @@ def seed_selected_strike(cfg, pair, now_ist):
         po, ph, pl, pc, pv = float(pe_d["open"][i]), float(pe_d["high"][i]), float(pe_d["low"][i]), float(pe_d["close"][i]), float(pe_d["volume"][i] or 1)
         ce_ltp, pe_ltp = cc, pc
         pa_bars.append({"t": ts, "co": co, "ch": ch, "cl": cl, "cc": cc, "cv": cv, "po": po, "ph": ph, "pl": pl, "pc": pc, "pv": pv})
+
+        sc = cc + pc
+        sv = max(cv + pv, 1.0)
+        s_pv += sc * sv
+        s_v += sv
+        chart_pts.append({"t": ts, "ce": round(cc, 2), "pe": round(pc, 2), "str": round(sc, 2), "vwap": round(s_pv / s_v, 2)})
 
         ce_score = cv / (max(ch - cl, step_sz) ** 0.5)
         if ce_score > max_ce_vol:
@@ -660,6 +704,7 @@ def seed_selected_strike(cfg, pair, now_ist):
         state["pe_buy_tf"], state["pe_sell_tf"] = pe_buy_tf, pe_sell_tf
         state["max_ce_vol"], state["max_pe_vol"] = max_ce_vol, max_pe_vol
         state["pa"] = pa_res
+        state["chart_data"] = chart_pts[-180:]
         last_flow = flow_bars[-1] if flow_bars else {"res": "NO DATA", "clr": "#64748b"}
         state["dex_summary"] = {
             "ce_net": fmt_k(tot_ce_dex), "pe_net": fmt_k(tot_pe_dex),
@@ -674,37 +719,52 @@ def process_live_tick(pkt, step_sz):
 
     with lock:
         sel = str(state["selected_strike"])
-        pair = state["strike_map"].get(sel)
-        if not pair:
-            return
-        if sec_id == str(pair["ce_id"]):
-            leg = "ce"
-        elif sec_id == str(pair["pe_id"]):
-            leg = "pe"
-        elif sec_id == str(INDEX_CFG[state["index"]]["spot_id"]):
+        s_map = state["strike_map"]
+
+        if sec_id == str(INDEX_CFG[state["index"]]["spot_id"]):
             sp = float(pkt.get("LTP", 0) or 0)
             if sp > 0:
                 state["spot"] = sp
                 state["atm"] = int(round(sp / INDEX_CFG[state["index"]]["step"]) * INDEX_CFG[state["index"]]["step"])
             return
-        else:
+
+        matched_st = None
+        leg = None
+        for st_k, info in s_map.items():
+            if sec_id == str(info.get("ce_id")):
+                matched_st, leg = st_k, "ce"
+                break
+            if sec_id == str(info.get("pe_id")):
+                matched_st, leg = st_k, "pe"
+                break
+
+        if not matched_st:
             return
 
         ltp = float(pkt.get("LTP", 0) or 0)
         ltq = int(pkt.get("LTQ", 0) or 0)
         vol_now = int(pkt.get("volume", 0) or 0)
+        info = s_map[matched_st]
 
         if vol_now > 0:
-            prev_v = state.get(f"{leg}_last_vol", 0)
+            prev_v = info.get(f"{leg}_last_vol", 0)
             true_qty = max(0, vol_now - prev_v) if prev_v > 0 else 0
-            state[f"{leg}_last_vol"] = vol_now
+            info[f"{leg}_last_vol"] = vol_now
         else:
             true_qty = ltq
 
         if ltp > 0:
+            prev_p = info.get(f"{leg}_ltp", ltp)
+            info[f"{leg}_ltp"] = ltp
+            if true_qty > 0:
+                d_sign = 1 if ltp >= prev_p else -1
+                info[f"{leg}_delta"] = info.get(f"{leg}_delta", 0) + (true_qty * d_sign)
+
+        if matched_st != sel:
+            return
+
+        if ltp > 0:
             state[f"{leg}_ltp"] = ltp
-            if str(sel) in state["strike_map"]:
-                state["strike_map"][str(sel)][f"{leg}_ltp"] = ltp
 
         depth_list = pkt.get("depth", [])
         cb, ca = {}, {}
@@ -732,6 +792,17 @@ def process_live_tick(pkt, step_sz):
                 state[f"{leg}_dom"]["15m"][k_p] = int(state[f"{leg}_dom"]["15m"][k_p] * 0.90)
             for k_p in list(state[f"{leg}_dom"]["5m"].keys()):
                 state[f"{leg}_dom"]["5m"][k_p] = int(state[f"{leg}_dom"]["5m"][k_p] * 0.75)
+            if state["ce_ltp"] > 0 and state["pe_ltp"] > 0:
+                cd = state.setdefault("chart_data", [])
+                sc = round(state["ce_ltp"] + state["pe_ltp"], 2)
+                last_vw = cd[-1]["vwap"] if cd else sc
+                pt = {"t": cur_min, "ce": round(state["ce_ltp"], 2), "pe": round(state["pe_ltp"], 2), "str": sc, "vwap": round((last_vw * 9 + sc) / 10.0, 2)}
+                if cd and cd[-1]["t"] == cur_min:
+                    cd[-1] = pt
+                else:
+                    cd.append(pt)
+                    if len(cd) > 180:
+                        cd.pop(0)
 
         if ltp > 0 and true_qty > 0:
             px_key = f"{round(ltp / step_sz) * step_sz:.2f}"
@@ -784,7 +855,6 @@ def poll_worker():
         try:
             now_ist = datetime.now(IST)
             today_str = now_ist.strftime("%Y-%m-%d")
-            # Auto-Reset all ticks at 09:12 AM IST every trading morning
             if now_ist.hour == 9 and now_ist.minute == 12 and state.get("last_reset_date") != today_str:
                 state["last_reset_date"] = today_str
                 perform_session_reset("Auto 09:12 Reset")
@@ -801,8 +871,7 @@ def poll_worker():
                 time.sleep(1.5)
                 continue
 
-            pair = s_map[sel]
-            sub_key = (tok, idx, pair["ce_id"], pair["pe_id"])
+            sub_key = (tok, idx, state["selected_exp"], sel)
             if sub_key != active_sub:
                 if feed:
                     try:
@@ -811,21 +880,22 @@ def poll_worker():
                         pass
                 from dhanhq import DhanContext, MarketFeed
                 feed_seg = 2 if idx == "NIFTY" else 8
-                instruments = [
-                    (0, str(cfg["spot_id"]), 21),
-                    (feed_seg, str(pair["ce_id"]), 21),
-                    (feed_seg, str(pair["pe_id"]), 21),
-                ]
+                instruments = [(0, str(cfg["spot_id"]), 21)]
+                for k_off in range(-2, 3):
+                    st_k = str(int(sel) + k_off * cfg["step"])
+                    if st_k in s_map:
+                        instruments.append((feed_seg, str(s_map[st_k]["ce_id"]), 21))
+                        instruments.append((feed_seg, str(s_map[st_k]["pe_id"]), 21))
                 feed = MarketFeed(DhanContext(CLIENT_ID, tok), instruments, "v2")
                 active_sub = sub_key
                 with lock:
-                    state["last_update"] = "WS Connected · Live"
+                    state["last_update"] = "WS Connected · 5 Strikes Live"
 
             feed.run_forever()
             pkt = feed.get_data()
             if pkt and isinstance(pkt, dict):
                 process_live_tick(pkt, cfg["tick"])
-                update_5_strike_chain(idx, state["atm"], s_map)
+                update_5_strike_chain(idx, int(sel), s_map)
         except Exception as e:
             active_sub = None
             with lock:
@@ -888,6 +958,7 @@ def update_cfg():
     if need_reinit:
         threading.Thread(target=init_index, args=(idx,), daemon=True).start()
     else:
+        update_5_strike_chain(idx, st, state["strike_map"])
         pair = state["strike_map"].get(str(st))
         if pair:
             threading.Thread(target=seed_selected_strike, args=(INDEX_CFG[idx], pair, datetime.now(IST)), daemon=True).start()
@@ -913,115 +984,154 @@ def get_state():
             "ce_dom_full": ce_dom_full, "pe_dom_full": pe_dom_full,
             "ce_panel": ce_dex_15m, "pe_panel": pe_dex_15m,
             "dex": state["dex_summary"], "pa": state["pa"],
+            "chart": state.get("chart_data", []),
             "chain_rows": state["chain_rows"], "power_history": state["power_history"],
+            "market_trend": state["market_trend"],
         })
 HTML_PAGE = """<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>eMpower · Unified Price Action, DEX & Power Terminal</title>
+<title>eMpower · OptionStar-Style Unified Terminal</title>
 <style>
   * { box-sizing: border-box; }
-  body { margin:0; font-family:'Segoe UI',Inter,Arial,sans-serif; background:#0b0f17; color:#f1f5f9; transition: background 0.2s, color 0.2s; }
+  body { margin:0; font-family:'Segoe UI',Inter,Arial,sans-serif; background:#0b0f17; color:#f1f5f9; }
   @keyframes blinkPulse {
     0%, 100% { background:#facc15 !important; color:#000 !important; box-shadow:0 0 10px #facc15; }
     50%      { background:#fef08a !important; color:#000 !important; box-shadow:none; }
   }
   .blink-hit { animation: blinkPulse 0.75s infinite; font-weight:900 !important; }
 
-  .topbar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; background:#111827; border-bottom:1px solid #1f2937; padding:8px 12px; gap:8px; }
-  .brand { display:flex; align-items:center; gap:8px; font-weight:900; font-size:16px; color:#38bdf8; }
+  /* OptionStar Top KPI Ribbon */
+  .os-ribbon { display:grid; grid-template-columns:1fr 1fr 1.15fr 1.15fr 1.15fr 1.1fr 1.3fr; gap:8px; padding:8px 12px; background:#111827; border-bottom:1px solid #1f2937; }
+  .os-card { background:#1e293b; border:1px solid #334155; border-radius:6px; padding:6px 8px; text-align:center; display:flex; flex-direction:column; justify-content:center; }
+  .os-lbl { font-size:10px; font-weight:800; color:#94a3b8; text-transform:uppercase; }
+  .os-big { font-size:20px; font-weight:900; margin-top:2px; }
+  .os-pill-bar { height:18px; border-radius:4px; margin-top:4px; font-size:11px; font-weight:900; color:#fff; display:flex; align-items:center; justify-content:center; }
+  .os-trend-pill { padding:4px 6px; border-radius:4px; font-size:12px; font-weight:900; color:#fff; margin-top:3px; }
+  .os-dots-line { display:flex; justify-content:space-between; font-size:11px; font-weight:800; margin-top:3px; padding:2px 4px; border:1px solid #334155; border-radius:3px; }
+
+  /* OptionStar Control Toolbar */
+  .topbar { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; background:#0f172a; border-bottom:1px solid #1e293b; padding:6px 12px; gap:6px; }
+  .brand { display:flex; align-items:center; gap:8px; font-weight:900; font-size:15px; color:#38bdf8; }
   .spot-pill { background:#facc15; color:#000; padding:3px 9px; border-radius:5px; font-weight:900; font-size:12px; }
-  .controls { display:flex; flex-wrap:wrap; align-items:center; gap:6px; }
-  input, select, button { background:#1e293b; color:#f8fafc; border:1px solid #334155; padding:6px 8px; border-radius:5px; font-size:12px; font-weight:700; cursor:pointer; }
+  .controls { display:flex; flex-wrap:wrap; align-items:center; gap:5px; }
+  input, select, button { background:#1e293b; color:#f8fafc; border:1px solid #334155; padding:5px 8px; border-radius:5px; font-size:12px; font-weight:700; cursor:pointer; }
   .btn-go { background:#10b981; color:#000; border:none; font-weight:900; }
   .btn-rst { background:#ef4444; color:#fff; border:none; font-weight:800; }
-  .btn-tok { background:#3b82f6; color:#fff; text-decoration:none; padding:6px 8px; border-radius:5px; font-size:12px; font-weight:800; }
-  .live-tag { background:#1d4ed8; color:#fff; padding:5px 8px; border-radius:5px; font-weight:800; font-size:11px; }
+  .btn-tok { background:#3b82f6; color:#fff; text-decoration:none; padding:5px 8px; border-radius:5px; font-size:12px; font-weight:800; }
+  .live-tag { background:#1d4ed8; color:#fff; padding:4px 8px; border-radius:5px; font-weight:800; font-size:11px; }
 
-  .pa-bar { display:grid; grid-template-columns:1.3fr 1fr 1fr 1.4fr; gap:8px; padding:8px 12px; background:#0f172a; border-bottom:1px solid #1e293b; }
-  .pa-card { background:#111827; border:1px solid #1e293b; border-radius:6px; padding:7px 10px; }
-  .pa-lbl { font-size:10px; color:#94a3b8; font-weight:800; text-transform:uppercase; }
-  .pa-main { font-size:14px; font-weight:900; margin-top:2px; }
-  .sig-list { display:flex; gap:5px; flex-wrap:wrap; margin-top:4px; }
+  /* Price Action Strip */
+  .pa-bar { display:grid; grid-template-columns:1.3fr 1fr 1fr 1.4fr; gap:8px; padding:6px 12px; }
+  .pa-card { background:#111827; border:1px solid #1e293b; border-radius:6px; padding:6px 10px; }
+  .pa-main { font-size:13px; font-weight:900; margin-top:2px; }
+  .sig-list { display:flex; gap:4px; flex-wrap:wrap; margin-top:3px; }
   .sig-pill { font-size:10px; font-weight:800; padding:2px 6px; border-radius:4px; color:#000; }
+  /* OptionStar Main Workspace: Left Chart + DOM, Right Dual Dark DEX Ladders */
+  .os-workspace { display:grid; grid-template-columns:1.05fr 1fr; gap:10px; padding:0 12px 10px; }
+  .chart-wrap { background:#111827; border:1px solid #1f2937; border-radius:8px; padding:8px; display:flex; flex-direction:column; justify-content:space-between; }
+  .dom-float-grid { display:grid; grid-template-columns:repeat(4, 1fr); gap:6px; margin-top:8px; }
+  .dom-box-item { padding:5px 6px; border-radius:5px; font-size:11px; font-weight:900; text-align:center; color:#fff; }
 
-  .kpi-strip { display:grid; grid-template-columns:repeat(5, 1fr); gap:8px; padding:8px 12px; background:#0b0f17; }
-  .kpi { background:#111827; border:1px solid #1e293b; border-radius:6px; padding:6px 10px; }
-  .kpi-row { display:flex; align-items:baseline; justify-content:space-between; margin-top:2px; }
-  .kpi-num { font-size:18px; font-weight:900; }
-  .dom-pills { display:grid; grid-template-columns:1fr 1fr; gap:4px; margin-top:4px; }
-  .dom-pill { padding:4px 5px; border-radius:4px; font-size:11px; font-weight:800; text-align:center; }
-  .dex-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; padding:0 12px 10px; }
-  .dex-panel { background:#111827; border:1px solid #1f2937; border-radius:8px; display:flex; flex-direction:column; overflow:hidden; }
-  .dex-top { padding:8px 10px; background:#161e2e; border-bottom:1px solid #1f2937; }
-  .dex-title-row { display:flex; justify-content:space-between; font-size:13px; font-weight:900; }
-  .dex-meta { display:flex; justify-content:space-between; font-size:11px; color:#94a3b8; margin-top:3px; font-weight:700; }
-  .trap-banner { margin-top:5px; padding:4px 8px; border-radius:4px; font-size:11px; font-weight:800; background:#1e293b; display:flex; justify-content:space-between; }
+  .dex-grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+  .dex-panel { background:#0b0f17; border:1px solid #1f2937; border-radius:8px; display:flex; flex-direction:column; overflow:hidden; color:#f8fafc; }
+  .dex-top { padding:7px 9px; background:#161e2e; border-bottom:1px solid #1f2937; }
+  .dex-title-row { display:flex; justify-content:space-between; font-size:12px; font-weight:900; }
+  .dex-meta { display:flex; justify-content:space-between; font-size:10px; color:#94a3b8; margin-top:2px; font-weight:700; }
+  .trap-banner { margin-top:4px; padding:4px 7px; border-radius:4px; font-size:10px; font-weight:800; background:#1e293b; display:flex; justify-content:space-between; }
 
-  .ladder-box { padding:4px 6px; }
-  .l-row { display:grid; grid-template-columns:1fr 68px 1fr 62px; align-items:center; height:26px; border-bottom:1px solid #1e293b44; gap:4px; }
-  .l-left { display:flex; justify-content:flex-end; align-items:center; height:18px; background:#1e293b55; border-radius:3px 0 0 3px; position:relative; }
-  .l-right { display:flex; justify-content:flex-start; align-items:center; height:18px; background:#1e293b55; border-radius:0 3px 3px 0; position:relative; }
+  .ladder-box { padding:3px 5px; }
+  .l-row { display:grid; grid-template-columns:1fr 62px 1fr 56px; align-items:center; height:24px; border-bottom:1px solid #1e293b44; gap:3px; }
+  .l-left { display:flex; justify-content:flex-end; align-items:center; height:16px; background:#1e293b55; border-radius:3px 0 0 3px; position:relative; }
+  .l-right { display:flex; justify-content:flex-start; align-items:center; height:16px; background:#1e293b55; border-radius:0 3px 3px 0; position:relative; }
   .bar-neg { background:#ef4444; height:100%; border-radius:3px 0 0 3px; }
   .bar-pos { background:#10b981; height:100%; border-radius:0 3px 3px 0; }
-  .l-px { text-align:center; font-size:13px; font-weight:900; color:#f8fafc; background:#1e293b; border-radius:3px; padding:2px 0; }
-  .l-val { text-align:right; font-size:11px; font-weight:800; }
-  .tag-buy { position:absolute; left:4px; background:#059669ee; color:#fff; font-size:10px; font-weight:900; padding:1px 5px; border-radius:3px; white-space:nowrap; z-index:2; }
-  .tag-sell { position:absolute; right:4px; background:#dc2626ee; color:#fff; font-size:10px; font-weight:900; padding:1px 5px; border-radius:3px; white-space:nowrap; z-index:2; }
+  .l-px { text-align:center; font-size:12px; font-weight:900; color:#f8fafc; background:#1e293b; border-radius:3px; padding:1px 0; }
+  .l-val { text-align:right; font-size:10px; font-weight:800; }
+  .tag-buy { position:absolute; left:3px; background:#059669ee; color:#fff; font-size:9px; font-weight:900; padding:1px 4px; border-radius:3px; white-space:nowrap; z-index:2; }
+  .tag-sell { position:absolute; right:3px; background:#dc2626ee; color:#fff; font-size:9px; font-weight:900; padding:1px 4px; border-radius:3px; white-space:nowrap; z-index:2; }
   .row-ltp { background:#facc15 !important; color:#000 !important; border-radius:4px; }
   .row-ltp .l-px { background:#facc15 !important; color:#000 !important; }
   .row-trap { background:#7f1d1d55; border:1px dashed #ef4444; }
 
-  .dex-foot { padding:7px 10px; background:#161e2e; border-top:1px solid #1f2937; }
-  .stop-bar { font-size:12px; font-weight:900; padding:5px 8px; border-radius:4px; text-align:center; margin-bottom:6px; }
-  .tf-row { display:grid; grid-template-columns:repeat(6, 1fr); gap:4px; text-align:center; }
-  .tf-pill { padding:4px 2px; border-radius:4px; font-size:10px; font-weight:800; }
+  .dex-foot { padding:6px 8px; background:#161e2e; border-top:1px solid #1f2937; }
+  .stop-bar { font-size:11px; font-weight:900; padding:4px 6px; border-radius:4px; text-align:center; margin-bottom:5px; }
+  .tf-row { display:grid; grid-template-columns:repeat(6, 1fr); gap:3px; text-align:center; }
+  .tf-pill { padding:3px 1px; border-radius:4px; font-size:9px; font-weight:800; }
 
+  /* Bottom 5-Strike Option Chain & Power History */
   .pwr-section { padding:0 12px 16px; display:flex; flex-direction:column; gap:10px; }
   .tbl-card { background:#111827; border:1px solid #1f2937; border-radius:8px; overflow-x:auto; }
-  .tbl-hdr { display:flex; justify-content:space-between; align-items:center; padding:8px 12px; background:#1e293b; font-size:13px; font-weight:800; }
+  .tbl-hdr { display:flex; justify-content:space-between; align-items:center; padding:7px 12px; background:#1e293b; font-size:13px; font-weight:800; }
   table.emp-tbl { width:100%; border-collapse:collapse; font-size:12px; text-align:center; }
-  table.emp-tbl th { background:#312e81; color:#fff; padding:7px 6px; font-weight:800; border:1px solid #1f2937; }
-  table.emp-tbl td { padding:6px; border:1px solid #1f2937; font-weight:700; }
+  table.emp-tbl th { background:#312e81; color:#fff; padding:6px 5px; font-weight:800; border:1px solid #1f2937; }
+  table.emp-tbl td { padding:5px; border:1px solid #1f2937; font-weight:700; }
   .sl-bull { background:#065f46; color:#ecfdf5; }
   .sl-bear { background:#991b1b; color:#fef2f2; }
   .badge-pwr-bull { background:#16a34a; color:#fff; padding:3px 8px; border-radius:4px; font-weight:900; display:inline-block; }
   .badge-pwr-bear { background:#dc2626; color:#fff; padding:3px 8px; border-radius:4px; font-weight:900; display:inline-block; }
-  .dot-g { color:#22c55e; font-size:14px; }
-  .dot-r { color:#ef4444; font-size:14px; }
 
-  /* Light Theme Overrides (Default) */
+  /* Light Theme Overrides (Default — DEX Ladders Stay High-Contrast Dark Just Like OptionStar) */
   body.light { background:#f1f5f9; color:#0f172a; }
-  body.light .topbar { background:#ffffff; border-bottom:1px solid #cbd5e1; }
+  body.light .os-ribbon { background:#ffffff; border-bottom:1px solid #cbd5e1; }
+  body.light .os-card { background:#ffffff; border:1px solid #cbd5e1; color:#0f172a; }
+  body.light .os-dots-line { border-color:#cbd5e1; background:#f8fafc; }
+  body.light .topbar { background:#f8fafc; border-bottom:1px solid #cbd5e1; }
   body.light .brand { color:#1d4ed8; }
-  body.light input, body.light select, body.light button { background:#f8fafc; color:#0f172a; border:1px solid #cbd5e1; }
-  body.light .pa-bar { background:#e2e8f0; border-bottom:1px solid #cbd5e1; }
-  body.light .pa-card, body.light .kpi, body.light .tbl-card { background:#ffffff; border:1px solid #cbd5e1; color:#0f172a; }
-  body.light .kpi-strip { background:#f1f5f9; }
-  body.light .pa-lbl { color:#475569; }
+  body.light input, body.light select, body.light button { background:#ffffff; color:#0f172a; border:1px solid #cbd5e1; }
+  body.light .pa-card, body.light .chart-wrap, body.light .tbl-card { background:#ffffff; border:1px solid #cbd5e1; color:#0f172a; }
   body.light .tbl-hdr { background:#e2e8f0; color:#0f172a; }
   body.light table.emp-tbl td { border:1px solid #cbd5e1; color:#0f172a; }
   body.light table.emp-tbl td.sl-bull { color:#ecfdf5; }
   body.light table.emp-tbl td.sl-bear { color:#fef2f2; }
-  body.light .dex-panel { background:#ffffff; border:1px solid #cbd5e1; }
-  body.light .dex-top, body.light .dex-foot { background:#f8fafc; border-color:#e2e8f0; }
-  body.light .dex-meta { color:#475569; }
-  body.light .trap-banner { background:#f1f5f9; }
-  body.light .l-row { border-bottom:1px solid #e2e8f0; }
-  body.light .l-left, body.light .l-right { background:#e2e8f088; }
-  body.light .l-px { background:#e2e8f0; color:#0f172a; }
 
-  @media (max-width: 900px) {
+  @media (max-width: 1024px) {
+    .os-ribbon { grid-template-columns:repeat(2, 1fr); }
     .pa-bar { grid-template-columns:1fr 1fr; }
-    .kpi-strip { grid-template-columns:1fr 1fr; }
-    .dex-grid { grid-template-columns:1fr; }
-    .controls input, .controls select, .controls button, .btn-tok { flex:1 1 auto; }
+    .os-workspace, .dex-grid { grid-template-columns:1fr; }
+    .dom-float-grid { grid-template-columns:1fr 1fr; }
   }
 </style>
 </head>
 <body class="light">
+<div class="os-ribbon">
+  <div class="os-card">
+    <div class="os-lbl">Call Last Close</div>
+    <div class="os-big" id="ceLtpTop">0.00</div>
+    <div class="os-pill-bar" style="background:#16a34a;">CALL</div>
+  </div>
+  <div class="os-card">
+    <div class="os-lbl">Put Last Close</div>
+    <div class="os-big" id="peLtpTop">0.00</div>
+    <div class="os-pill-bar" style="background:#dc2626;">PUT</div>
+  </div>
+  <div class="os-card" style="border:2px solid #22c55e;">
+    <div class="os-lbl">CALL POC</div>
+    <div class="os-big" style="color:#16a34a;" id="cePocVal">0.00</div>
+  </div>
+  <div class="os-card" style="border:2px solid #ef4444;">
+    <div class="os-lbl">PUT POC</div>
+    <div class="os-big" style="color:#dc2626;" id="pePocVal">0.00</div>
+  </div>
+  <div class="os-card" style="border:2px solid #eab308;">
+    <div class="os-lbl">STRADDLE TLOC</div>
+    <div class="os-big" style="color:#ca8a04;" id="tlocVal">0.00</div>
+  </div>
+  <div class="os-card">
+    <div class="os-lbl">FLOW &amp; DSTR</div>
+    <div class="os-trend-pill" id="dexResVal" style="background:#334155;">WAITING</div>
+    <div style="font-size:11px;font-weight:800;margin-top:4px;" id="dstrTopTxt">DSTR: 0.0</div>
+  </div>
+  <div class="os-card">
+    <div class="os-lbl">Market Trend</div>
+    <div class="os-trend-pill" id="mktTrendBadge" style="background:#dc2626;">🐻📉 BEARISH</div>
+    <div class="os-dots-line"><span>CE:</span><span id="ceDotsRow"></span><span id="ceCntTxt">(0G/0R)</span></div>
+    <div class="os-dots-line"><span>PE:</span><span id="peDotsRow"></span><span id="peCntTxt">(0G/0R)</span></div>
+  </div>
+</div>
+
 <div class="topbar">
   <div class="brand">
     <span>⚡ eMpower</span>
@@ -1029,11 +1139,11 @@ HTML_PAGE = """<!DOCTYPE html>
     <span id="atmTxt" style="color:#64748b;font-size:12px;">ATM: 0</span>
   </div>
   <div class="controls">
-    <a class="btn-tok" href="https://dhan.co" target="_blank" title="Open Dhan Web to generate daily token">Get Dhan Token ↗</a>
-    <input id="tokIn" type="password" placeholder="Paste Dhan Token..." style="width:140px;">
+    <a class="btn-tok" href="https://dhan.co" target="_blank">Get Dhan Token ↗</a>
+    <input id="tokIn" type="password" placeholder="Paste Dhan Token..." style="width:135px;">
     <button class="btn-go" onclick="saveToken()">Connect</button>
-    <button class="btn-rst" onclick="resetSession()" title="Clears all ticks (Auto-runs at 09:12 AM)">Reset</button>
-    <button id="themeBtn" onclick="toggleTheme()" title="Switch Light / Dark Theme">🌙 Dark</button>
+    <button class="btn-rst" onclick="resetSession()" title="Auto-resets daily at 09:12 AM IST">Reset</button>
+    <button id="themeBtn" onclick="toggleTheme()">🌙 Dark</button>
     <select id="idxSel" onchange="pushCfg()"><option value="NIFTY">NIFTY</option><option value="SENSEX">SENSEX</option></select>
     <select id="expSel" onchange="pushCfg()"></select>
     <select id="stSel" onchange="pushCfg()"></select>
@@ -1042,66 +1152,58 @@ HTML_PAGE = """<!DOCTYPE html>
     <span class="live-tag" id="updTxt">OFFLINE</span>
   </div>
 </div>
-
 <div class="pa-bar">
   <div class="pa-card" id="paStatusCard" style="background:#334155;color:#fff;">
-    <div class="pa-lbl" style="color:#e2e8f0;">PRICE ACTION SIGNAL (OPENTIME MASTER)</div>
+    <div class="os-lbl" style="color:#e2e8f0;">PRICE ACTION SIGNAL (OPENTIME MASTER)</div>
     <div class="pa-main" id="paStatusTxt">⏸ WAIT · NO TRADE</div>
     <div style="font-size:11px;margin-top:2px;font-weight:700;" id="paTradeSub">Entry: -- | Swing SL: --</div>
   </div>
   <div class="pa-card">
-    <div class="pa-lbl">FUTURES S/R & DSTR RADAR</div>
-    <div class="pa-main" style="font-size:12px;" id="paSrTxt">RES: 0 | SUP: 0</div>
-    <div style="font-size:11px;color:#0284c7;font-weight:800;margin-top:2px;" id="paDstrTxt">DSTR: 0.0 | CE TS: 0 | PE TS: 0</div>
+    <div class="os-lbl">FUTURES S/R &amp; TREND SCALPER</div>
+    <div class="pa-main" id="paSrTxt">RES: 0 | SUP: 0</div>
+    <div style="font-size:11px;color:#0284c7;font-weight:800;margin-top:2px;" id="paTsTxt">CE TS: 0 | PE TS: 0</div>
   </div>
   <div class="pa-card">
-    <div class="pa-lbl">INTRADAY VWAP LEVELS</div>
-    <div class="pa-main" style="font-size:12px;color:#10b981;" id="paCeVw">CE VWAP: ₹0.00</div>
-    <div class="pa-main" style="font-size:12px;color:#ef4444;" id="paPeVw">PE VWAP: ₹0.00</div>
+    <div class="os-lbl">INTRADAY VWAP LEVELS</div>
+    <div class="pa-main" style="color:#10b981;" id="paCeVw">CE VWAP: ₹0.00</div>
+    <div class="pa-main" style="color:#ef4444;" id="paPeVw">PE VWAP: ₹0.00</div>
   </div>
   <div class="pa-card">
-    <div class="pa-lbl">RECENT PRICE-ACTION ALERTS</div>
+    <div class="os-lbl">RECENT PRICE-ACTION ALERTS</div>
     <div class="sig-list" id="paSigList"></div>
   </div>
 </div>
 
-<div class="kpi-strip">
-  <div class="kpi">
-    <div class="pa-lbl">CALL POC · LTP</div>
-    <div class="kpi-row"><span class="kpi-num" style="color:#10b981;" id="cePocVal">0.00</span><span style="font-size:11px;font-weight:700;" id="ceLtpVal">₹0.00</span></div>
-  </div>
-  <div class="kpi">
-    <div class="pa-lbl">PUT POC · LTP</div>
-    <div class="kpi-row"><span class="kpi-num" style="color:#ef4444;" id="pePocVal">0.00</span><span style="font-size:11px;font-weight:700;" id="peLtpVal">₹0.00</span></div>
-  </div>
-  <div class="kpi">
-    <div class="pa-lbl">STRADDLE TLOC · FLOW</div>
-    <div class="kpi-row"><span class="kpi-num" style="color:#d97706;" id="tlocVal">0.00</span><span style="font-size:11px;font-weight:800;" id="dexResVal">WAIT</span></div>
-  </div>
-  <div class="kpi">
-    <div class="pa-lbl">FULL DAY DOM · CALL (CE)</div>
-    <div class="dom-pills">
-      <div class="dom-pill" style="background:#059669;color:#fff;" id="ceAddCell">ADD 0.00</div>
-      <div class="dom-pill" style="background:#d97706;color:#000;" id="ceCutCell">CUT 0.00</div>
+<div class="os-workspace">
+  <div class="chart-wrap">
+    <div>
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;flex-wrap:wrap;gap:6px;">
+        <span style="font-weight:900;font-size:13px;">📈 Live CALL (CE) vs PUT (PE) Chart</span>
+        <div style="display:flex;gap:8px;font-size:11px;font-weight:800;">
+          <label><input type="checkbox" id="chkPoc" checked> POC</label>
+          <label><input type="checkbox" id="chkStr"> Straddle</label>
+          <label><input type="checkbox" id="chkVw"> VWAP</label>
+        </div>
+      </div>
+      <canvas id="paChart" style="width:100%;height:265px;display:block;"></canvas>
+    </div>
+    <div class="dom-float-grid">
+      <div class="dom-box-item" style="background:#059669;" id="ceAddCell">CE ADD 0.00</div>
+      <div class="dom-box-item" style="background:#d97706;color:#000;" id="ceCutCell">CE CUT 0.00</div>
+      <div class="dom-box-item" style="background:#dc2626;" id="peAddCell">PE ADD 0.00</div>
+      <div class="dom-box-item" style="background:#d97706;color:#000;" id="peCutCell">PE CUT 0.00</div>
     </div>
   </div>
-  <div class="kpi">
-    <div class="pa-lbl">FULL DAY DOM · PUT (PE)</div>
-    <div class="dom-pills">
-      <div class="dom-pill" style="background:#dc2626;color:#fff;" id="peAddCell">ADD 0.00</div>
-      <div class="dom-pill" style="background:#d97706;color:#000;" id="peCutCell">CUT 0.00</div>
-    </div>
-  </div>
-</div>
 
-<div class="dex-grid">
-  <div class="dex-panel" id="ceBox"></div>
-  <div class="dex-panel" id="peBox"></div>
+  <div class="dex-grid">
+    <div class="dex-panel" id="ceBox"></div>
+    <div class="dex-panel" id="peBox"></div>
+  </div>
 </div>
 
 <div class="pwr-section">
   <div class="tbl-card">
-    <div class="tbl-hdr"><span>📊 5-Strike Option Chain & Sellers SL</span><span style="font-size:11px;color:#64748b;">Auto-Reset Daily @ 09:12 AM IST</span></div>
+    <div class="tbl-hdr"><span>📊 5-Strike Option Chain &amp; Sellers SL</span><span style="font-size:11px;color:#64748b;">Auto-Reset Daily @ 09:12 AM IST</span></div>
     <table class="emp-tbl">
       <thead><tr><th>Strike</th><th>CE Symbol</th><th>CE SELLERS SL</th><th>CE Trend</th><th>PE Symbol</th><th>PE SELLERS SL</th><th>PE Trend</th><th>Meter</th></tr></thead>
       <tbody id="chainBody"></tbody>
@@ -1147,12 +1249,8 @@ async function saveToken(){
   localStorage.setItem('empower_dhan_token', t);
   await fetch('/api/token', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({token:t})});
 }
-async function resetSession(){
-  await fetch('/api/reset', {method:'POST'});
-}
-async function clearPower(){
-  await fetch('/api/clear_power', {method:'POST'});
-}
+async function resetSession(){ await fetch('/api/reset', {method:'POST'}); }
+async function clearPower(){ await fetch('/api/clear_power', {method:'POST'}); }
 async function pushCfg(){
   await fetch('/api/config', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({
     index: document.getElementById('idxSel').value,
@@ -1160,6 +1258,102 @@ async function pushCfg(){
     strike: document.getElementById('stSel').value || 0,
     study_date: document.getElementById('dtIn').value
   })});
+}
+
+function drawPaChart(d){
+  const cvs = document.getElementById('paChart');
+  if (!cvs || !d.chart || d.chart.length < 2) return;
+  const isLight = document.body.classList.contains('light');
+  const dpr = window.devicePixelRatio || 1;
+  const w = cvs.clientWidth, h = 265;
+  if (w <= 0) return;
+  if (cvs.width !== w * dpr){ cvs.width = w * dpr; cvs.height = h * dpr; }
+  const ctx = cvs.getContext('2d');
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.clearRect(0, 0, w, h);
+
+  const showPoc = document.getElementById('chkPoc').checked;
+  const showStr = document.getElementById('chkStr').checked;
+  const showVw  = document.getElementById('chkVw').checked;
+  const pts = d.chart;
+
+  let vals = [];
+  pts.forEach(p => {
+    vals.push(p.ce, p.pe);
+    if (showStr) vals.push(p.str);
+    if (showVw) vals.push(p.vwap);
+  });
+  if (showPoc && d.ce_poc > 0) vals.push(d.ce_poc);
+  if (showPoc && d.pe_poc > 0) vals.push(d.pe_poc);
+
+  const minV = Math.min(...vals) * 0.98;
+  const maxV = Math.max(...vals) * 1.02;
+  const padL = 8, padR = 52, padT = 12, padB = 20;
+  const cw = w - padL - padR, ch = h - padT - padB;
+  const toX = i => padL + (i / (pts.length - 1)) * cw;
+  const toY = v => padT + (1 - (v - minV) / Math.max(maxV - minV, 0.1)) * ch;
+
+  ctx.strokeStyle = isLight ? '#e2e8f0' : '#1e293b';
+  ctx.fillStyle = isLight ? '#475569' : '#94a3b8';
+  ctx.font = 'bold 10px Segoe UI, sans-serif';
+  ctx.lineWidth = 1;
+  for (let g = 0; g <= 4; g++){
+    const v = minV + (g / 4) * (maxV - minV);
+    const y = toY(v);
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+    ctx.fillText(v.toFixed(1), w - padR + 5, y + 3);
+  }
+
+  const step = Math.max(1, Math.floor(pts.length / 6));
+  for (let i = 0; i < pts.length; i += step){
+    ctx.fillText(pts[i].t, toX(i) - 12, h - 5);
+  }
+
+  for (let i = 0; i < pts.length - 1; i++){
+    const x1 = toX(i), x2 = toX(i + 1);
+    ctx.fillStyle = pts[i].ce >= pts[i].pe ? 'rgba(16,185,129,0.16)' : 'rgba(239,68,68,0.16)';
+    ctx.beginPath();
+    ctx.moveTo(x1, toY(pts[i].ce)); ctx.lineTo(x2, toY(pts[i+1].ce));
+    ctx.lineTo(x2, toY(pts[i+1].pe)); ctx.lineTo(x1, toY(pts[i].pe));
+    ctx.closePath(); ctx.fill();
+  }
+
+  const drawLine = (key, clr, lw) => {
+    ctx.strokeStyle = clr; ctx.lineWidth = lw; ctx.beginPath();
+    pts.forEach((p, i) => i === 0 ? ctx.moveTo(toX(i), toY(p[key])) : ctx.lineTo(toX(i), toY(p[key])));
+    ctx.stroke();
+  };
+  drawLine('ce', '#00d291', 2.5);
+  drawLine('pe', '#f54150', 2.5);
+  if (showStr) drawLine('str', isLight ? '#0f172a' : '#ffffff', 1.5);
+  if (showVw)  drawLine('vwap', '#eab308', 1.5);
+
+  const drawHLine = (val, clr, lbl) => {
+    if (!val || val <= 0) return;
+    const y = toY(val);
+    ctx.save(); ctx.setLineDash([4, 3]); ctx.strokeStyle = clr; ctx.lineWidth = 1.4;
+    ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+    ctx.restore();
+    ctx.fillStyle = clr; ctx.fillRect(w - padR + 2, y - 7, 48, 14);
+    ctx.fillStyle = '#fff'; ctx.fillText(lbl, w - padR + 4, y + 3);
+  };
+  if (showPoc){
+    drawHLine(d.ce_poc, '#059669', d.ce_poc.toFixed(1));
+    drawHLine(d.pe_poc, '#dc2626', d.pe_poc.toFixed(1));
+  }
+
+  const idxByTime = {};
+  pts.forEach((p, i) => idxByTime[p.t] = i);
+  (d.pa && d.pa.signals ? d.pa.signals : []).forEach(s => {
+    const i = idxByTime[s.t];
+    if (i === undefined) return;
+    const isPut = s.txt.includes('PUT');
+    const y = toY(isPut ? pts[i].pe : pts[i].ce);
+    const x = toX(i);
+    ctx.fillStyle = s.clr;
+    ctx.beginPath(); ctx.arc(x, y, 4.5, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#000'; ctx.lineWidth = 1; ctx.stroke();
+  });
 }
 function renderDexCol(elId, title, accent, p){
   const el = document.getElementById(elId);
@@ -1173,7 +1367,7 @@ function renderDexCol(elId, title, accent, p){
 
     const badge = r.is_add ? `<span class="tag-buy">MAX ${r.txt} ▲</span>` : (r.is_cut ? `<span class="tag-sell">MAX ${r.txt} ▼</span>` : '');
     const rightTag = r.is_trap ? 'TRAP' : (r.is_add ? 'MAX BUY' : (r.is_cut ? 'MAX SELL' : ''));
-    const rightClr = r.is_trap ? '#ef4444' : (r.is_add ? '#10b981' : '#ef4444');
+    const rightClr = r.is_trap ? '#f87171' : (r.is_add ? '#34d399' : '#f87171');
 
     return `<div class="${cls}" title="${r.tip}">
       <div class="l-left">${r.is_cut ? badge : ''}<div class="bar-neg" style="width:${r.neg_pct}%"></div></div>
@@ -1199,11 +1393,11 @@ function renderDexCol(elId, title, accent, p){
     <div class="dex-top">
       <div class="dex-title-row">
         <span style="color:${accent};">${title}</span>
-        <span>Net <b style="color:${p.net_txt.startsWith('-')?'#ef4444':'#10b981'};">${p.net_txt}</b> · Buy ${p.buy_txt} / Sell ${p.sell_txt}</span>
+        <span>Net <b style="color:${p.net_txt.startsWith('-')?'#f87171':'#34d399'};">${p.net_txt}</b></span>
       </div>
       <div class="dex-meta">
-        <span style="color:#10b981;">▲ Max Buy: ${p.add.band} (${p.add.qty})</span>
-        <span style="color:#ef4444;">▼ Max Sell: ${p.cut.band} (${p.cut.qty})</span>
+        <span>Buy ${p.buy_txt} / Sell ${p.sell_txt}</span>
+        <span style="color:#34d399;">▲ ${p.add.qty} · ▼ ${p.cut.qty}</span>
       </div>
       <div class="trap-banner ${trapHit ? 'blink-hit' : ''}" style="color:${p.trap.clr};border-left:3px solid ${p.trap.clr};">
         <span>${p.trap.status}</span><span>Vol: ${p.trap.vol_txt}</span>
@@ -1215,6 +1409,7 @@ function renderDexCol(elId, title, accent, p){
       <div class="tf-row">${tfs}</div>
     </div>`;
 }
+
 async function poll(){
   try {
     const win = document.getElementById('winSel').value;
@@ -1223,18 +1418,18 @@ async function poll(){
     document.getElementById('spotTxt').innerText = `${d.index} ${d.spot.toFixed(2)}`;
     document.getElementById('atmTxt').innerText = `ATM ${d.atm} · Sel ${d.selected_strike}`;
     document.getElementById('updTxt').innerText = d.last_update;
+    document.getElementById('ceLtpTop').innerText = d.ce_ltp.toFixed(2);
+    document.getElementById('peLtpTop').innerText = d.pe_ltp.toFixed(2);
     document.getElementById('cePocVal').innerText = d.ce_poc.toFixed(2);
     document.getElementById('pePocVal').innerText = d.pe_poc.toFixed(2);
-    document.getElementById('ceLtpVal').innerText = `LTP ₹${d.ce_ltp.toFixed(2)}`;
-    document.getElementById('peLtpVal').innerText = `LTP ₹${d.pe_ltp.toFixed(2)}`;
     document.getElementById('tlocVal').innerText = d.str_tloc.toFixed(2);
 
-    document.getElementById('ceAddCell').innerText = `ADD ${d.ce_dom_full.add.px.toFixed(2)} (${d.ce_dom_full.add.qty})`;
-    document.getElementById('ceCutCell').innerText = `CUT ${d.ce_dom_full.cut.px.toFixed(2)} (${d.ce_dom_full.cut.qty})`;
-    document.getElementById('peAddCell').innerText = `ADD ${d.pe_dom_full.add.px.toFixed(2)} (${d.pe_dom_full.add.qty})`;
-    document.getElementById('peCutCell').innerText = `CUT ${d.pe_dom_full.cut.px.toFixed(2)} (${d.pe_dom_full.cut.qty})`;
+    document.getElementById('ceAddCell').innerText = `CE ADD ${d.ce_dom_full.add.px.toFixed(2)} (${d.ce_dom_full.add.qty})`;
+    document.getElementById('ceCutCell').innerText = `CE CUT ${d.ce_dom_full.cut.px.toFixed(2)} (${d.ce_dom_full.cut.qty})`;
+    document.getElementById('peAddCell').innerText = `PE ADD ${d.pe_dom_full.add.px.toFixed(2)} (${d.pe_dom_full.add.qty})`;
+    document.getElementById('peCutCell').innerText = `PE CUT ${d.pe_dom_full.cut.px.toFixed(2)} (${d.pe_dom_full.cut.qty})`;
     document.getElementById('dexResVal').innerText = d.dex.result;
-    document.getElementById('dexResVal').style.color = d.dex.clr || '#64748b';
+    document.getElementById('dexResVal').style.background = d.dex.clr || '#334155';
 
     if (d.pa){
       document.getElementById('paStatusCard').style.background = d.pa.status_bg || '#334155';
@@ -1243,14 +1438,15 @@ async function poll(){
         ? `${d.pa.entry_time} · ${d.pa.side} @ ₹${d.pa.entry_px} | Swing SL: ₹${d.pa.sl_px}`
         : `Watching for Green Candle + TS Breakout`;
       document.getElementById('paSrTxt').innerText = `RES: ${d.pa.res} ${d.pa.near_res?'🚨':''} · SUP: ${d.pa.sup} ${d.pa.near_sup?'🚨':''}`;
-      document.getElementById('paDstrTxt').innerText = `DSTR: ${d.pa.dstr} | CE TS: ${d.pa.ce_ts} | PE TS: ${d.pa.pe_ts}`;
+      document.getElementById('paTsTxt').innerText = `CE TS: ${d.pa.ce_ts} | PE TS: ${d.pa.pe_ts}`;
+      document.getElementById('dstrTopTxt').innerText = `DSTR: ${d.pa.dstr}`;
       document.getElementById('paCeVw').innerText = `CE VWAP: ₹${d.pa.ce_vwap}`;
       document.getElementById('paPeVw').innerText = `PE VWAP: ₹${d.pa.pe_vwap}`;
       document.getElementById('paSigList').innerHTML = (d.pa.signals || []).map(s =>
         `<span class="sig-pill" style="background:${s.clr};">${s.t} · ${s.txt}</span>`
       ).join('');
     }
-
+    drawPaChart(d);
     const expSel = document.getElementById('expSel');
     if (d.expiries && d.expiries.length && expSel.options.length !== d.expiries.length){
       expSel.innerHTML = d.expiries.map(e => `<option value="${e}" ${e===d.selected_exp?'selected':''}>${e}</option>`).join('');
@@ -1259,18 +1455,30 @@ async function poll(){
     if (d.strikes && d.strikes.length && stSel.options.length !== d.strikes.length){
       stSel.innerHTML = d.strikes.map(s => `<option value="${s}" ${s===d.selected_strike?'selected':''}>${s}</option>`).join('');
     }
-    renderDexCol('ceBox', `${d.selected_strike} CE · DEX Profile`, '#10b981', d.ce_panel);
-    renderDexCol('peBox', `${d.selected_strike} PE · DEX Profile`, '#ef4444', d.pe_panel);
+    renderDexCol('ceBox', `DEX Profile · ${d.selected_strike} CE`, '#10b981', d.ce_panel);
+    renderDexCol('peBox', `DEX Profile · ${d.selected_strike} PE`, '#ef4444', d.pe_panel);
+
+    if (d.market_trend){
+      const mt = d.market_trend;
+      const mb = document.getElementById('mktTrendBadge');
+      mb.innerText = mt.label;
+      mb.style.background = mt.is_bearish ? '#dc2626' : '#16a34a';
+      const mkDots = arr => (arr || []).map(v => v ? '<span style="color:#22c55e;">●</span>' : '<span style="color:#ef4444;">●</span>').join('');
+      document.getElementById('ceDotsRow').innerHTML = mkDots(mt.ce_dots);
+      document.getElementById('peDotsRow').innerHTML = mkDots(mt.pe_dots);
+      document.getElementById('ceCntTxt').innerText = mt.ce_cnt;
+      document.getElementById('peCntTxt').innerText = mt.pe_cnt;
+    }
 
     document.getElementById('chainBody').innerHTML = (d.chain_rows || []).map(r => `
       <tr>
         <td><b>${r.strike}</b></td>
         <td>${r.ce_sym}</td>
         <td class="${r.ce_bull?'sl-bull':'sl-bear'}">${r.ce_sl}</td>
-        <td>${r.ce_bull?'<span class="dot-g">●●●</span>':'<span class="dot-r">●●●</span>'}</td>
+        <td>${r.ce_bull?'<span style="color:#22c55e;">●●●</span>':'<span style="color:#ef4444;">●●●</span>'}</td>
         <td>${r.pe_sym}</td>
         <td class="${r.pe_bull?'sl-bull':'sl-bear'}">${r.pe_sl}</td>
-        <td>${r.pe_bull?'<span class="dot-g">●●●</span>':'<span class="dot-r">●●●</span>'}</td>
+        <td>${r.pe_bull?'<span style="color:#22c55e;">●●●</span>':'<span style="color:#ef4444;">●●●</span>'}</td>
         <td>${r.meter}</td>
       </tr>
     `).join('');
@@ -1280,7 +1488,7 @@ async function poll(){
         <td><b>${h.time}</b> ${idx===0?'<span style="background:#ef4444;color:#fff;font-size:9px;padding:1px 4px;border-radius:3px;">Latest</span>':''}</td>
         <td><span class="${h.ce_pos?'badge-pwr-bull':'badge-pwr-bear'}">${h.ce_txt}</span></td>
         <td>${h.ce_chg}</td>
-        <td><span class="${h.pe_pos?'badge-pwr-bull':'badge-pwr-bear'}">${h.pe_txt}</span></td>
+        <td><span class="${h.pe_red?'badge-pwr-bear':'badge-pwr-bull'}">${h.pe_txt}</span></td>
         <td>${h.pe_chg}</td>
         <td><span class="${h.sent_bull?'badge-pwr-bull':'badge-pwr-bear'}">${h.sent}</span></td>
       </tr>
