@@ -416,12 +416,13 @@ def process_live_tick(pkt, step_sz):
         ltq = int(pkt.get("LTQ", 0) or 0)
         vol_now = int(pkt.get("volume", 0) or 0)
 
-        # Fallback LTQ if packet only sends cumulative volume
-        if ltq <= 0 and vol_now > 0:
-            prev_v = state.get(f"{leg}_last_vol", vol_now)
-            ltq = max(0, vol_now - prev_v)
+        # Use true cumulative volume delta (v_diff) so zero traded volume is ever missed
         if vol_now > 0:
+            prev_v = state.get(f"{leg}_last_vol", vol_now)
+            true_qty = max(0, vol_now - prev_v)
             state[f"{leg}_last_vol"] = vol_now
+        else:
+            true_qty = ltq
 
         if ltp > 0:
             state[f"{leg}_ltp"] = ltp
@@ -448,25 +449,22 @@ def process_live_tick(pkt, step_sz):
                     a_key = f"{round(ap / step_sz) * step_sz:.2f}"
                     ca[a_key] = ca.get(a_key, 0) + aq
 
-        # Roll 15m & 5m buckets automatically when clock crosses boundary
+        # Smooth 15m / 5m rolling decay every minute (never wipes ladder blank at :15/:30/:45)
         now_ist = datetime.now(IST)
-        cur_b15 = f"{now_ist.hour:02d}:{(now_ist.minute // 15) * 15:02d}"
-        cur_b5  = f"{now_ist.hour:02d}:{(now_ist.minute // 5) * 5:02d}"
-        if state.get(f"{leg}_b15") != cur_b15:
-            state[f"{leg}_dom"]["15m"].clear()
-            state[f"{leg}_buy_tf"]["15m"].clear()
-            state[f"{leg}_sell_tf"]["15m"].clear()
-            state[f"{leg}_b15"] = cur_b15
-        if state.get(f"{leg}_b5") != cur_b5:
-            state[f"{leg}_dom"]["5m"].clear()
-            state[f"{leg}_b5"] = cur_b5
+        cur_min = now_ist.strftime("%H:%M")
+        if state.get(f"{leg}_last_min") != cur_min:
+            state[f"{leg}_last_min"] = cur_min
+            for k_p in list(state[f"{leg}_dom"]["15m"].keys()):
+                state[f"{leg}_dom"]["15m"][k_p] = int(state[f"{leg}_dom"]["15m"][k_p] * 0.90)
+            for k_p in list(state[f"{leg}_dom"]["5m"].keys()):
+                state[f"{leg}_dom"]["5m"][k_p] = int(state[f"{leg}_dom"]["5m"][k_p] * 0.75)
 
         # 1. True Tick POC & Mid-Quote / Tick-Rule Aggressor Classification
-        if ltp > 0 and ltq > 0:
+        if ltp > 0 and true_qty > 0:
             px_key = f"{round(ltp / step_sz) * step_sz:.2f}"
             px_num = float(px_key)
             vp = state[f"{leg}_vp"]
-            vp[px_num] = vp.get(px_num, 0) + ltq
+            vp[px_num] = vp.get(px_num, 0) + true_qty
             state[f"{leg}_poc"] = max(vp, key=vp.get)
 
             prev_ltp = state.get(f"{leg}_prev_ltp", ltp)
@@ -485,13 +483,14 @@ def process_live_tick(pkt, step_sz):
             state[f"{leg}_prev_ltp"] = ltp
             state[f"{leg}_last_dir"] = aggr_dir
 
-            delta_qty = ltq * aggr_dir
+            delta_qty = true_qty * aggr_dir
             for tf_k in ("2m", "5m", "15m", "30m", "60m", "day"):
                 state[f"{leg}_dom"][tf_k][px_key] = state[f"{leg}_dom"][tf_k].get(px_key, 0) + delta_qty
                 if aggr_dir == 1:
-                    state[f"{leg}_buy_tf"][tf_k][px_key] = state[f"{leg}_buy_tf"][tf_k].get(px_key, 0.0) + ltq
+                    state[f"{leg}_buy_tf"][tf_k][px_key] = state[f"{leg}_buy_tf"][tf_k].get(px_key, 0.0) + true_qty
                 else:
-                    state[f"{leg}_sell_tf"][tf_k][px_key] = state[f"{leg}_sell_tf"][tf_k].get(px_key, 0.0) + ltq
+                    state[f"{leg}_sell_tf"][tf_k][px_key] = state[f"{leg}_sell_tf"][tf_k].get(px_key, 0.0) + true_qty
+
 
 
         # 2. 20-Level Order-Book DOM Additions (SB) & Cancellations (SC)
