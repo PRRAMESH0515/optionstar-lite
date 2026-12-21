@@ -520,13 +520,15 @@ def poll_worker():
                         feed.close_connection()
                     except Exception:
                         pass
-                feed_seg = marketfeed.NSE_FNO if idx == "NIFTY" else marketfeed.BSE_FNO
+                from dhanhq import DhanContext
+                feed_seg = 2 if idx == "NIFTY" else 8   # 2 = NSE_FNO, 8 = BSE_FNO
                 instruments = [
-                    (marketfeed.IDX, str(cfg["spot_id"]), marketfeed.Ticker),
-                    (feed_seg, str(pair["ce_id"]), marketfeed.Full),
-                    (feed_seg, str(pair["pe_id"]), marketfeed.Full),
+                    (0, str(cfg["spot_id"]), 21),       # 0 = IDX, 21 = Full Tick Packet
+                    (feed_seg, str(pair["ce_id"]), 21),
+                    (feed_seg, str(pair["pe_id"]), 21),
                 ]
-                feed = marketfeed.DhanFeed(CLIENT_ID, tok, instruments, "v2")
+                feed = marketfeed.DhanFeed(DhanContext(CLIENT_ID, tok), instruments, "v2")
+
                 active_sub = sub_key
                 with lock:
                     state["last_update"] = "WS Connected · Streaming Live Ticks..."
