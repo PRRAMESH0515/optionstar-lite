@@ -546,8 +546,9 @@ def update_5_strike_chain(idx_name, center_st, s_map):
         })
 
     # True Call Power & Put Power = Rolling 15m Pure Trade OrderPrint Delta of Selected Strike
-    tot_ce_pwr = int(sum(state["ce_dom"]["15m"].values()))
-    tot_pe_pwr = int(sum(state["pe_dom"]["15m"].values()))
+    tot_ce_pwr = int(sum(state["ce_dom"]["15m"].values())) or int(sum(state["ce_dom"]["day"].values()))
+    tot_pe_pwr = int(sum(state["pe_dom"]["15m"].values())) or int(sum(state["pe_dom"]["day"].values()))
+   
 
     ce_g = sum(1 for x in ce_dots_list if x)
     ce_r = 5 - ce_g
