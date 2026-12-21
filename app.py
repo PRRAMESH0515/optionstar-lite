@@ -520,14 +520,14 @@ def poll_worker():
                         feed.close_connection()
                     except Exception:
                         pass
-                from dhanhq import DhanContext, DhanFeed
+                from dhanhq import DhanContext, MarketFeed
                 feed_seg = 2 if idx == "NIFTY" else 8   # 2 = NSE_FNO, 8 = BSE_FNO
                 instruments = [
                     (0, str(cfg["spot_id"]), 21),       # 0 = IDX, 21 = Full Tick Packet
                     (feed_seg, str(pair["ce_id"]), 21),
                     (feed_seg, str(pair["pe_id"]), 21),
                 ]
-                feed = DhanFeed(DhanContext(CLIENT_ID, tok), instruments, "v2")
+                feed = MarketFeed(DhanContext(CLIENT_ID, tok), instruments, "v2")
 
                 active_sub = sub_key
                 with lock:
