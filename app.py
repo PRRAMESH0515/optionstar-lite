@@ -485,7 +485,8 @@ def init_index(idx_name):
         atm = int(round(spot / cfg["step"]) * cfg["step"])
 
         chosen_map = exp_map.get(chosen_exp, {})
-        strikes = sorted([int(k) for k in chosen_map.keys() if abs(int(k) - atm) <= cfg["step"] * 12])
+        all_k = sorted([int(k) for k in chosen_map.keys()])
+        strikes = [k for k in all_k if abs(k - atm) <= cfg["step"] * 12] or all_k[:25]
 
         with lock:
             state["index"] = idx_name
@@ -967,6 +968,11 @@ def get_state():
         pe_dom_full = build_dex_panel(state["pe_dom"]["day"], state["pe_buy_tf"]["day"], state["pe_sell_tf"]["day"], state["pe_dom"], state["pe_ltp"], cfg["tick"])
         ce_dex_15m  = build_dex_panel(state["ce_dom"][dex_win], state["ce_buy_tf"][dex_win], state["ce_sell_tf"][dex_win], state["ce_dom"], state["ce_ltp"], cfg["tick"])
         pe_dex_15m  = build_dex_panel(state["pe_dom"][dex_win], state["pe_buy_tf"][dex_win], state["pe_sell_tf"][dex_win], state["pe_dom"], state["pe_ltp"], cfg["tick"])
+        if not state["chain_rows"] and state["strike_map"]:
+            c_st = state["selected_strike"] or state["atm"]
+            if c_st > 0:
+                update_5_strike_chain(state["index"], c_st, state["strike_map"])
+       
         return jsonify({
             "index": state["index"], "spot": state["spot"], "atm": state["atm"],
             "selected_strike": state["selected_strike"], "strikes": state["strikes"],
@@ -1482,6 +1488,51 @@ async function poll(){
       peEl.className = peNearVw ? 'pa-main blink-hit' : 'pa-main';
     }
     drawPaChart(d);
+       const expSel = document.getElementById('expSel');
+    if (d.expiries && d.expiries.length){
+      const curExps = Array.from(expSel.options).map(o => o.value).join(',');
+      if (curExps !== d.expiries.join(',')){
+        expSel.innerHTML = d.expiries.map(e => `<option value="${e}">${e}</option>`).join('');
+      }
+      if (d.selected_exp) expSel.value = d.selected_exp;
+    }
+    const stSel = document.getElementById('stSel');
+    if (d.strikes && d.strikes.length){
+      const curSts = Array.from(stSel.options).map(o => o.value).join(',');
+      if (curSts !== d.strikes.join(',')){
+        stSel.innerHTML = d.strikes.map(s => `<option value="${s}">${s}</option>`).join('');
+      }
+      if (d.selected_strike) stSel.value = String(d.selected_strike);
+    }
+
+    renderDexCol('ceBox', `DEX Profile · ${d.selected_strike} CE`, '#10b981', d.ce_panel);
+    renderDexCol('peBox', `DEX Profile · ${d.selected_strike} PE`, '#ef4444', d.pe_panel);
+
+    if (d.market_trend){
+      const mt = d.market_trend;
+      const mb = document.getElementById('mktTrendBadge');
+      mb.innerText = mt.label;
+      mb.style.background = mt.is_bearish ? '#dc2626' : '#16a34a';
+      const mkDots = arr => (arr || []).map(v => v ? '<span style="color:#22c55e;">●</span>' : '<span style="color:#ef4444;">●</span>').join('');
+      document.getElementById('ceDotsRow').innerHTML = mkDots(mt.ce_dots);
+      document.getElementById('peDotsRow').innerHTML = mkDots(mt.pe_dots);
+      document.getElementById('ceCntTxt').innerText = mt.ce_cnt;
+      document.getElementById('peCntTxt').innerText = mt.pe_cnt;
+    }
+
+    document.getElementById('chainBody').innerHTML = (d.chain_rows || []).map(r => `
+      <tr>
+        <td><b>${r.strike}</b></td>
+        <td>${r.ce_sym}</td>
+        <td class="${r.ce_bull?'sl-bull':'sl-bear'}">${r.ce_sl}</td>
+        <td>${r.ce_bull?'<span style="color:#22c55e;">●●●</span>':'<span style="color:#ef4444;">●●●</span>'}</td>
+        <td>${r.pe_sym}</td>
+        <td class="${r.pe_bull?'sl-bull':'sl-bear'}">${r.pe_sl}</td>
+        <td>${r.pe_bull?'<span style="color:#22c55e;">●●●</span>':'<span style="color:#ef4444;">●●●</span>'}</td>
+        <td>${r.meter}</td>
+      </tr>
+    `).join('');
+
     document.getElementById('pwrBody').innerHTML = (d.power_history || []).map((h, idx) => `
       <tr>
         <td><b>${h.time}</b> ${idx===0?'<span style="background:#ef4444;color:#fff;font-size:9px;padding:1px 4px;border-radius:3px;">Latest</span>':''}</td>
