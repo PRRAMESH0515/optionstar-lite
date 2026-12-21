@@ -810,7 +810,8 @@ function renderDexCol(elId, title, accent, p){
       <div class="l-left">${r.is_cut ? badge : ''}<div class="bar-neg" style="width:${r.neg_pct}%"></div></div>
       <div class="l-px">${r.px}</div>
       <div class="l-right"><div class="bar-pos" style="width:${r.pos_pct}%"></div>${r.is_add ? badge : ''}</div>
-      <div class="l-val">${r.is_trap ? 'TRAP' : r.txt}</div>
+      <div class="l-val" style="color:${r.is_trap ? '#f87171' : (r.is_add ? '#34d399' : '#f87171')};">${r.is_trap ? 'TRAP' : (r.is_add ? 'MAX BUY' : (r.is_cut ? 'MAX SELL' : ''))}</div>
+
     </div>`;
   }).join('');
 
