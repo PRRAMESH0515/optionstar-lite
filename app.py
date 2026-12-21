@@ -682,20 +682,25 @@ HTML_PAGE = """<!DOCTYPE html>
   .dex-wrap { display:grid; grid-template-columns:1fr 1fr; gap:10px; background:#0b0f17; color:#f8fafc; padding:10px; border-radius:8px; }
   .dex-col { background:#111827; border:1px solid #1f2937; border-radius:6px; padding:8px; display:flex; flex-direction:column; justify-content:space-between; }
   .dex-hdr { font-size:11px; border-bottom:1px solid #1f2937; padding-bottom:6px; margin-bottom:6px; line-height:1.45; }
-  .trap-top { background:#1e293b; border-left:3px solid #f85149; padding:4px 6px; border-radius:3px; margin-top:5px; font-size:11px; font-weight:700; }
-  .ladder-row { display:grid; grid-template-columns:1fr 56px 1fr 62px; align-items:center; font-size:11px; height:19px; border-bottom:1px solid #1e293b44; padding:0 2px; gap:2px; cursor:pointer; }
+  @keyframes blinkPulse {
+    0%, 100% { opacity: 1; filter: brightness(1.25); box-shadow: 0 0 8px #facc15; }
+    50%      { opacity: 0.35; filter: brightness(0.85); box-shadow: none; }
+  }
+  .blink-hit { animation: blinkPulse 0.8s infinite; background: #facc15 !important; color: #000 !important; font-weight: 900 !important; }
+  .trap-top { background:#1e293b; border-left:4px solid #f85149; padding:5px 8px; border-radius:4px; margin-top:6px; font-size:12px; font-weight:800; }
+  .ladder-row { display:grid; grid-template-columns:1fr 64px 1fr 74px; align-items:center; font-size:12px; height:24px; border-bottom:1px solid #1e293b55; padding:0 3px; gap:3px; cursor:pointer; }
   .ladder-row:hover { background:#1e293b99; }
-  .side-left { display:flex; justify-content:flex-end; align-items:center; background:#1e293b66; height:13px; border-radius:2px 0 0 2px; overflow:hidden; position:relative; }
-  .side-right { display:flex; justify-content:flex-start; align-items:center; background:#1e293b66; height:13px; border-radius:0 2px 2px 0; overflow:hidden; position:relative; }
+  .side-left { display:flex; justify-content:flex-end; align-items:center; background:#1e293b66; height:17px; border-radius:2px 0 0 2px; overflow:visible; position:relative; }
+  .side-right { display:flex; justify-content:flex-start; align-items:center; background:#1e293b66; height:17px; border-radius:0 2px 2px 0; overflow:visible; position:relative; }
   .bar-fill-neg { background:#ef4444; height:100%; }
   .bar-fill-pos { background:#10b981; height:100%; }
-  .px-mid { text-align:center; font-weight:700; color:#cbd5e1; border-left:1px solid #334155; border-right:1px solid #334155; }
-  .max-tag-add { background:#059669; color:#fff; font-size:9px; font-weight:800; padding:0 4px; border-radius:2px; white-space:nowrap; }
-  .max-tag-cut { background:#dc2626; color:#fff; font-size:9px; font-weight:800; padding:0 4px; border-radius:2px; white-space:nowrap; }
-  .ltp-row { background:#eab308 !important; color:#000 !important; font-weight:800; border-radius:2px; }
-  .ltp-row .px-mid { color:#000 !important; }
-  .trap-row { background:#7f1d1d66; border:1px dashed #f85149; }
-  .trap-bottom { margin-top:6px; background:#1e1b24; border:1px solid #ef4444; color:#fca5a5; padding:5px 7px; border-radius:4px; font-size:11px; font-weight:700; }
+  .px-mid { text-align:center; font-size:12px; font-weight:800; color:#e2e8f0; border-left:1px solid #334155; border-right:1px solid #334155; }
+  .max-tag-add { background:#059669; color:#fff; font-size:11px; font-weight:900; padding:1px 6px; border-radius:3px; white-space:nowrap; z-index:2; }
+  .max-tag-cut { background:#dc2626; color:#fff; font-size:11px; font-weight:900; padding:1px 6px; border-radius:3px; white-space:nowrap; z-index:2; }
+  .ltp-row { background:#eab308 !important; color:#000 !important; font-weight:900; border-radius:3px; }
+  .ltp-row .px-mid { color:#000 !important; font-size:13px; }
+  .trap-row { background:#7f1d1d77; border:1px dashed #f85149; }
+  .trap-bottom { margin-top:6px; background:#1e1b24; border:1.5px solid #ef4444; color:#fca5a5; padding:6px 8px; border-radius:4px; font-size:12px; font-weight:800; }
   .tf-strip { display:grid; grid-template-columns:repeat(6, 1fr); gap:3px; margin-top:6px; text-align:center; font-size:9px; }
   .tf-box { background:#1e293b; padding:3px 2px; border-radius:3px; }
   .flow-strip { display:flex; gap:4px; flex-wrap:wrap; margin-top:6px; }
@@ -783,32 +788,46 @@ async function pushCfg(){
 function renderDexCol(elId, title, accent, p){
   const el = document.getElementById(elId);
   if (!p) return;
+
+  let hitKeyZone = false;
   const rowsHtml = (p.rows || []).map(r => {
-    const cls = r.is_ltp ? 'ladder-row ltp-row' : (r.is_trap ? 'ladder-row trap-row' : 'ladder-row');
+    const isZoneTouch = r.is_ltp && (r.is_trap || r.is_add || r.is_cut);
+    if (isZoneTouch) hitKeyZone = true;
+
+    let cls = 'ladder-row';
+    if (isZoneTouch) cls += ' ltp-row blink-hit';
+    else if (r.is_ltp) cls += ' ltp-row';
+    else if (r.is_trap) cls += ' trap-row';
+
     const tag = r.is_trap ? ' TRAP' : '';
-    const inlineBadge = r.is_add ? `<span class="max-tag-add">${r.badge}</span>` : (r.is_cut ? `<span class="max-tag-cut">${r.badge}</span>` : '');
+    const inlineBadge = r.is_add
+      ? `<span class="max-tag-add ${r.is_ltp ? 'blink-hit' : ''}">${r.badge}</span>`
+      : (r.is_cut ? `<span class="max-tag-cut ${r.is_ltp ? 'blink-hit' : ''}">${r.badge}</span>` : '');
+
     return `<div class="${cls}" title="${r.tip}">
       <div class="side-left">${r.is_cut ? inlineBadge : ''}<div class="bar-fill-neg" style="width:${r.neg_pct}%"></div></div>
       <div class="px-mid">${r.px}</div>
       <div class="side-right"><div class="bar-fill-pos" style="width:${r.pos_pct}%"></div>${r.is_add ? inlineBadge : ''}</div>
-      <span style="text-align:right;font-size:10px;">${r.txt}${tag}</span>
+      <span style="text-align:right;font-size:11px;font-weight:700;">${r.txt}${tag}</span>
     </div>`;
   }).join('');
 
   const tfs = ['2m','5m','15m','30m','60m','day'].map(k =>
-    `<div class="tf-box"><div style="color:#94a3b8;">${k.toUpperCase()}</div><div style="font-weight:700;">${(p.tf_nets||{})[k]||'+0'}</div></div>`
+    `<div class="tf-box"><div style="color:#94a3b8;">${k.toUpperCase()}</div><div style="font-weight:800;font-size:10px;">${(p.tf_nets||{})[k]||'+0'}</div></div>`
   ).join('');
+
+  const trapTopCls = (p.rows || []).some(r => r.is_ltp && r.is_trap) ? 'trap-top blink-hit' : 'trap-top';
 
   el.innerHTML = `
     <div>
       <div class="dex-hdr">
-        <div style="display:flex;justify-content:space-between;font-weight:800;color:${accent};">
+        <div style="display:flex;justify-content:space-between;font-weight:800;font-size:13px;color:${accent};">
           <span>${title}</span><span>Net ${p.net_txt}</span>
         </div>
-        <div style="color:#cbd5e1;font-size:10px;">Buy ${p.buy_txt} · Sell ${p.sell_txt}</div>
-        <div style="color:#10b981;font-size:10px;font-weight:700;">▲ most bought ${p.add.band} (${p.add.qty})</div>
-        <div style="color:#f85149;font-size:10px;font-weight:700;">▼ most sold ${p.cut.band} (${p.cut.qty})</div>
-        <div class="trap-top" style="border-left-color:${p.trap.clr};color:${p.trap.clr};">
+        <div style="color:#cbd5e1;font-size:11px;">Buy ${p.buy_txt} · Sell ${p.sell_txt}</div>
+        <div style="color:#10b981;font-size:11px;font-weight:800;">▲ most bought ${p.add.band} (${p.add.qty})</div>
+        <div style="color:#f85149;font-size:11px;font-weight:800;">▼ most sold ${p.cut.band} (${p.cut.qty})</div>
+        <div class="${trapTopCls}" style="border-left-color:${p.trap.clr};color:${p.trap.clr};">
           ${p.trap.status} · Vol: ${p.trap.vol_txt}
         </div>
       </div>
@@ -821,6 +840,7 @@ function renderDexCol(elId, title, accent, p){
       <div class="tf-strip">${tfs}</div>
     </div>`;
 }
+
 
 async function poll(){
   try {
