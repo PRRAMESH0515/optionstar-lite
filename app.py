@@ -384,77 +384,164 @@ def seed_selected_strike(cfg, pair, now_ist):
         }
         state["last_update"] = f"{flow_bars[-1]['t']}:00 IST (STUDY)" if (study_dt and flow_bars) else datetime.now(IST).strftime("%H:%M:%S IST")
 
+from dhanhq import marketfeed
+
+def process_live_tick(pkt, step_sz):
+    """Processes every millisecond WebSocket Full/Depth packet from Dhan Live Market Feed."""
+    sec_id = str(pkt.get("security_id", ""))
+    if not sec_id:
+        return
+
+    with lock:
+        sel = str(state["selected_strike"])
+        pair = state["strike_map"].get(sel)
+        if not pair:
+            return
+        if sec_id == str(pair["ce_id"]):
+            leg = "ce"
+        elif sec_id == str(pair["pe_id"]):
+            leg = "pe"
+        elif sec_id == str(INDEX_CFG[state["index"]]["spot_id"]):
+            sp = float(pkt.get("LTP", 0) or 0)
+            if sp > 0:
+                state["spot"] = sp
+                state["atm"] = int(round(sp / INDEX_CFG[state["index"]]["step"]) * INDEX_CFG[state["index"]]["step"])
+            return
+        else:
+            return
+
+        ltp = float(pkt.get("LTP", 0) or 0)
+        ltq = int(pkt.get("LTQ", 0) or 0)
+        vol_now = int(pkt.get("volume", 0) or 0)
+
+        # Fallback LTQ if packet only sends cumulative volume
+        if ltq <= 0 and vol_now > 0:
+            prev_v = state.get(f"{leg}_last_vol", vol_now)
+            ltq = max(0, vol_now - prev_v)
+        if vol_now > 0:
+            state[f"{leg}_last_vol"] = vol_now
+
+        if ltp > 0:
+            state[f"{leg}_ltp"] = ltp
+
+        # Parse 20-Level Market Depth (or 5-Level if standard packet)
+        depth_list = pkt.get("depth", [])
+        cb, ca = {}, {}
+        best_bid, best_ask = 0.0, 0.0
+
+        if isinstance(depth_list, list) and depth_list:
+            for row in depth_list:
+                bp = float(row.get("bid_price", 0) or 0)
+                bq = int(row.get("bid_quantity", 0) or 0)
+                ap = float(row.get("ask_price", 0) or 0)
+                aq = int(row.get("ask_quantity", 0) or 0)
+                if bp > 0:
+                    if best_bid == 0.0 or bp > best_bid:
+                        best_bid = bp
+                    b_key = f"{round(bp / step_sz) * step_sz:.2f}"
+                    cb[b_key] = cb.get(b_key, 0) + bq
+                if ap > 0:
+                    if best_ask == 0.0 or ap < best_ask:
+                        best_ask = ap
+                    a_key = f"{round(ap / step_sz) * step_sz:.2f}"
+                    ca[a_key] = ca.get(a_key, 0) + aq
+
+        # 1. True Tick POC & Aggressor Classification (Buy at Ask vs Sell at Bid)
+        if ltp > 0 and ltq > 0:
+            px_key = f"{round(ltp / step_sz) * step_sz:.2f}"
+            px_num = float(px_key)
+            vp = state[f"{leg}_vp"]
+            vp[px_num] = vp.get(px_num, 0) + ltq
+            state[f"{leg}_poc"] = max(vp, key=vp.get)
+
+            # Classify Aggressor Side
+            prev_ltp = state.get(f"{leg}_prev_ltp", ltp)
+            is_buy_aggr = (best_ask > 0 and ltp >= best_ask) or (best_ask == 0 and ltp >= prev_ltp)
+            state[f"{leg}_prev_ltp"] = ltp
+
+            delta_qty = ltq if is_buy_aggr else -ltq
+            for tf_k in ("2m", "5m", "15m", "30m", "60m", "day"):
+                state[f"{leg}_dom"][tf_k][px_key] = state[f"{leg}_dom"][tf_k].get(px_key, 0) + delta_qty
+                if is_buy_aggr:
+                    state[f"{leg}_buy_tf"][tf_k][px_key] = state[f"{leg}_buy_tf"][tf_k].get(px_key, 0.0) + ltq
+                else:
+                    state[f"{leg}_sell_tf"][tf_k][px_key] = state[f"{leg}_sell_tf"][tf_k].get(px_key, 0.0) + ltq
+
+        # 2. 20-Level Order-Book DOM Additions (SB) & Cancellations (SC)
+        pb, pa = prev_books[f"{leg}_bid"], prev_books[f"{leg}_ask"]
+        if (cb or ca) and (pb or pa):
+            for px in set(cb) | set(pb) | set(ca) | set(pa):
+                bid_d = cb.get(px, 0) - pb.get(px, 0)
+                ask_d = ca.get(px, 0) - pa.get(px, 0)
+                book_diff = bid_d - ask_d
+                if book_diff != 0:
+                    state[f"{leg}_dom"]["day"][px] = state[f"{leg}_dom"]["day"].get(px, 0) + book_diff
+        if cb or ca:
+            prev_books[f"{leg}_bid"], prev_books[f"{leg}_ask"] = cb, ca
+
+        # Update Straddle TLOC live
+        if state["ce_ltp"] > 0 and state["pe_ltp"] > 0:
+            if "str_vp" not in state:
+                state["str_vp"] = {}
+            s_px = round(round((state["ce_ltp"] + state["pe_ltp"]) / 0.1) * 0.1, 2)
+            state["str_vp"][s_px] = state["str_vp"].get(s_px, 0) + max(1, ltq)
+            state["str_tloc"] = max(state["str_vp"], key=state["str_vp"].get)
+
+        state["last_update"] = datetime.now(IST).strftime("%H:%M:%S IST (WS LIVE)")
+
+
 def poll_worker():
+    """Streams Dhan v2 Live Market Feed WebSocket (Full Tick + 20-Level Depth) in real time."""
+    active_sub = None
+    feed = None
+
     while True:
         try:
             with lock:
-                api = dhan_client["api"]
+                tok = dhan_client["token"]
                 idx = state["index"]
                 cfg = INDEX_CFG[idx]
                 sel = str(state["selected_strike"])
                 s_map = dict(state["strike_map"])
-                if not api or state.get("study_date") or sel not in s_map:
-                    time.sleep(1.5)
-                    continue
+                study_dt = state.get("study_date", "").strip()
 
-            pair = s_map[sel]
-            resp = api.quote_data(securities={cfg["seg"]: [pair["ce_id"], pair["pe_id"]], cfg["idx_exch"]: [int(cfg["spot_id"])]})
-            root = resp.get("data", {}).get("data", {}) if isinstance(resp, dict) else {}
-            q_seg = root.get(cfg["seg"], {})
-            if not q_seg:
+            # Pause live WebSocket processing when user explicitly picks a past Study Date
+            if not tok or study_dt or sel not in s_map:
                 time.sleep(1.5)
                 continue
 
-            sp_q = root.get(cfg["idx_exch"], {}).get(cfg["spot_id"], {})
-            live_spot = float(sp_q.get("last_price", 0)) if sp_q else 0.0
-            step_sz = cfg["tick"]
+            pair = s_map[sel]
+            sub_key = (tok, idx, pair["ce_id"], pair["pe_id"])
 
+            # Re-subscribe immediately whenever Token, Index, Expiry, or Strike changes
+            if sub_key != active_sub:
+                if feed:
+                    try:
+                        feed.close_connection()
+                    except Exception:
+                        pass
+                feed_seg = marketfeed.NSE_FNO if idx == "NIFTY" else marketfeed.BSE_FNO
+                instruments = [
+                    (marketfeed.IDX, str(cfg["spot_id"]), marketfeed.Ticker),
+                    (feed_seg, str(pair["ce_id"]), marketfeed.Full),
+                    (feed_seg, str(pair["pe_id"]), marketfeed.Full),
+                ]
+                feed = marketfeed.DhanFeed(CLIENT_ID, tok, instruments, "v2")
+                active_sub = sub_key
+                with lock:
+                    state["last_update"] = "WS Connected · Streaming Live Ticks..."
+
+            feed.run_forever()
+            pkt = feed.get_data()
+            if pkt and isinstance(pkt, dict):
+                process_live_tick(pkt, cfg["tick"])
+
+        except Exception as e:
+            active_sub = None
             with lock:
-                if live_spot > 0:
-                    state["spot"] = live_spot
-                    state["atm"] = int(round(live_spot / cfg["step"]) * cfg["step"])
+                state["last_update"] = f"WS Reconnecting... ({str(e)[:28]})"
+            time.sleep(2.0)
 
-                for leg, oid in [("ce", str(pair["ce_id"])), ("pe", str(pair["pe_id"]))]:
-                    qd = q_seg.get(oid)
-                    if not qd:
-                        continue
-                    ltp = float(qd.get("last_price", 0) or 0)
-                    state[f"{leg}_ltp"] = ltp
-                    vol_now = int(qd.get("volume", 0) or 0)
-                    v_diff = max(0, vol_now - state.get(f"{leg}_last_vol", vol_now))
-                    state[f"{leg}_last_vol"] = vol_now
-
-                    if ltp > 0 and v_diff > 0:
-                        b_px = round(round(ltp / step_sz) * step_sz, 2)
-                        vp = state[f"{leg}_vp"]
-                        vp[b_px] = vp.get(b_px, 0) + v_diff
-                        top_px = max(vp, key=vp.get)
-                        if vp[top_px] > state.get(f"max_{leg}_vol", 0) * 0.15:
-                            state[f"{leg}_poc"] = top_px
-
-                    depth = qd.get("depth", {})
-                    cb = {f"{round(float(x['price']) / step_sz) * step_sz:.2f}": int(x["quantity"]) for x in depth.get("buy", []) if float(x.get("price", 0)) > 0}
-                    ca = {f"{round(float(x['price']) / step_sz) * step_sz:.2f}": int(x["quantity"]) for x in depth.get("sell", []) if float(x.get("price", 0)) > 0}
-
-                    pb, pa = prev_books[f"{leg}_bid"], prev_books[f"{leg}_ask"]
-                    if pb or pa:
-                        for px in set(cb) | set(pb) | set(ca) | set(pa):
-                            bid_d = cb.get(px, 0) - pb.get(px, 0)
-                            ask_d = ca.get(px, 0) - pa.get(px, 0)
-                            diff = bid_d - ask_d
-                            for tf_k in ("2m", "5m", "15m", "30m", "60m", "day"):
-                                if diff != 0:
-                                    state[f"{leg}_dom"][tf_k][px] = state[f"{leg}_dom"][tf_k].get(px, 0) + diff
-                                if bid_d > 0:
-                                    state[f"{leg}_buy_tf"][tf_k][px] = state[f"{leg}_buy_tf"][tf_k].get(px, 0.0) + bid_d
-                                if ask_d > 0:
-                                    state[f"{leg}_sell_tf"][tf_k][px] = state[f"{leg}_sell_tf"][tf_k].get(px, 0.0) + ask_d
-                    prev_books[f"{leg}_bid"], prev_books[f"{leg}_ask"] = cb, ca
-
-                state["last_update"] = datetime.now(IST).strftime("%H:%M:%S IST")
-        except Exception:
-            pass
-        time.sleep(1.0)
 
 @app.route("/")
 def index():
