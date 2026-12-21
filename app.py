@@ -448,7 +448,20 @@ def process_live_tick(pkt, step_sz):
                     a_key = f"{round(ap / step_sz) * step_sz:.2f}"
                     ca[a_key] = ca.get(a_key, 0) + aq
 
-        # 1. True Tick POC & Aggressor Classification (Buy at Ask vs Sell at Bid)
+        # Roll 15m & 5m buckets automatically when clock crosses boundary
+        now_ist = datetime.now(IST)
+        cur_b15 = f"{now_ist.hour:02d}:{(now_ist.minute // 15) * 15:02d}"
+        cur_b5  = f"{now_ist.hour:02d}:{(now_ist.minute // 5) * 5:02d}"
+        if state.get(f"{leg}_b15") != cur_b15:
+            state[f"{leg}_dom"]["15m"].clear()
+            state[f"{leg}_buy_tf"]["15m"].clear()
+            state[f"{leg}_sell_tf"]["15m"].clear()
+            state[f"{leg}_b15"] = cur_b15
+        if state.get(f"{leg}_b5") != cur_b5:
+            state[f"{leg}_dom"]["5m"].clear()
+            state[f"{leg}_b5"] = cur_b5
+
+        # 1. True Tick POC & Mid-Quote / Tick-Rule Aggressor Classification
         if ltp > 0 and ltq > 0:
             px_key = f"{round(ltp / step_sz) * step_sz:.2f}"
             px_num = float(px_key)
@@ -456,18 +469,30 @@ def process_live_tick(pkt, step_sz):
             vp[px_num] = vp.get(px_num, 0) + ltq
             state[f"{leg}_poc"] = max(vp, key=vp.get)
 
-            # Classify Aggressor Side
             prev_ltp = state.get(f"{leg}_prev_ltp", ltp)
-            is_buy_aggr = (best_ask > 0 and ltp >= best_ask) or (best_ask == 0 and ltp >= prev_ltp)
-            state[f"{leg}_prev_ltp"] = ltp
+            last_dir = state.get(f"{leg}_last_dir", 1)
+            mid_q = (best_bid + best_ask) / 2.0 if (best_bid > 0 and best_ask > 0) else 0.0
 
-            delta_qty = ltq if is_buy_aggr else -ltq
+            if mid_q > 0 and ltp != mid_q:
+                aggr_dir = 1 if ltp > mid_q else -1
+            elif ltp > prev_ltp:
+                aggr_dir = 1
+            elif ltp < prev_ltp:
+                aggr_dir = -1
+            else:
+                aggr_dir = last_dir
+
+            state[f"{leg}_prev_ltp"] = ltp
+            state[f"{leg}_last_dir"] = aggr_dir
+
+            delta_qty = ltq * aggr_dir
             for tf_k in ("2m", "5m", "15m", "30m", "60m", "day"):
                 state[f"{leg}_dom"][tf_k][px_key] = state[f"{leg}_dom"][tf_k].get(px_key, 0) + delta_qty
-                if is_buy_aggr:
+                if aggr_dir == 1:
                     state[f"{leg}_buy_tf"][tf_k][px_key] = state[f"{leg}_buy_tf"][tf_k].get(px_key, 0.0) + ltq
                 else:
                     state[f"{leg}_sell_tf"][tf_k][px_key] = state[f"{leg}_sell_tf"][tf_k].get(px_key, 0.0) + ltq
+
 
         # 2. 20-Level Order-Book DOM Additions (SB) & Cancellations (SC)
         pb, pa = prev_books[f"{leg}_bid"], prev_books[f"{leg}_ask"]
