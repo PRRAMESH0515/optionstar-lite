@@ -418,8 +418,8 @@ def process_live_tick(pkt, step_sz):
 
         # Use true cumulative volume delta (v_diff) so zero traded volume is ever missed
         if vol_now > 0:
-            prev_v = state.get(f"{leg}_last_vol", vol_now)
-            true_qty = max(0, vol_now - prev_v)
+            prev_v = state.get(f"{leg}_last_vol", 0)
+            true_qty = max(0, vol_now - prev_v) if prev_v > 0 else 0
             state[f"{leg}_last_vol"] = vol_now
         else:
             true_qty = ltq
@@ -811,9 +811,18 @@ function renderDexCol(elId, title, accent, p){
     </div>`;
   }).join('');
 
-  const tfs = ['2m','5m','15m','30m','60m','day'].map(k =>
-    `<div class="tf-box"><div style="color:#94a3b8;">${k.toUpperCase()}</div><div style="font-weight:800;font-size:10px;">${(p.tf_nets||{})[k]||'+0'}</div></div>`
-  ).join('');
+  const tfs = ['2m','5m','15m','30m','60m','day'].map(k => {
+    const valStr = (p.tf_nets||{})[k] || '+0';
+    const isNeg = valStr.startsWith('-');
+    const isZero = valStr === '+0' || valStr === '0';
+    const bg = isZero ? '#1e293b' : (isNeg ? '#7f1d1d' : '#065f46');
+    const clr = isZero ? '#94a3b8' : (isNeg ? '#fca5a5' : '#6ee7b7');
+    return `<div class="tf-box" style="background:${bg};border:1px solid ${clr};">
+      <div style="color:#e2e8f0;font-weight:700;">${k.toUpperCase()}</div>
+      <div style="font-weight:900;font-size:11px;color:${clr};">${valStr}</div>
+    </div>`;
+  }).join('');
+
 
   const trapTopCls = (p.rows || []).some(r => r.is_ltp && r.is_trap) ? 'trap-top blink-hit' : 'trap-top';
 
