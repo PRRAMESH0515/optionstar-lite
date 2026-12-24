@@ -523,11 +523,9 @@ def update_5_strike_chain(idx_name, center_st, s_map):
         p_ltp = float(info.get("pe_ltp", 0))
         c_open = float(info.get("ce_open", 0) or 0)
         p_open = float(info.get("pe_open", 0) or 0)
-        c_ref = c_open if c_open > 0 else (state["pa"]["ce_vwap"] if st == state["selected_strike"] and state["pa"]["ce_vwap"] > 0 else c_ltp * 1.05)
-        p_ref = p_open if p_open > 0 else (state["pa"]["pe_vwap"] if st == state["selected_strike"] and state["pa"]["pe_vwap"] > 0 else p_ltp * 0.95)
 
-        c_sl = round(c_ref * 1.10 + (4.0 if idx_name == "NIFTY" else 12.0), 2) if c_ltp > 0 else 0.0
-        p_sl = round(p_ref * 1.10 + (4.0 if idx_name == "NIFTY" else 12.0), 2) if p_ltp > 0 else 0.0
+        c_sl = round(state["pa"]["ce_vwap"] if (st == state["selected_strike"] and state["pa"]["ce_vwap"] > 0) else (c_open if c_open > 0 else (c_ltp + p_ltp) * 0.55), 2) if c_ltp > 0 else 0.0
+        p_sl = round(state["pa"]["pe_vwap"] if (st == state["selected_strike"] and state["pa"]["pe_vwap"] > 0) else (p_open if p_open > 0 else (c_ltp + p_ltp) * 0.45), 2) if p_ltp > 0 else 0.0
 
         c_bull = (c_ltp > c_sl) if c_sl > 0 else False
         p_bull = (p_ltp > p_sl) if p_sl > 0 else False
@@ -544,10 +542,17 @@ def update_5_strike_chain(idx_name, center_st, s_map):
             "meter": f"{abs(c_ltp - p_ltp):.2f}"
         })
 
-    # True Call Power & Put Power = Rolling 15m Pure Trade OrderPrint Delta of Selected Strike
-    tot_ce_pwr = int(sum(state["ce_dom"]["15m"].values())) or int(sum(state["ce_dom"]["day"].values()))
-    tot_pe_pwr = int(sum(state["pe_dom"]["15m"].values())) or int(sum(state["pe_dom"]["day"].values()))
-   
+    tot_ce_pwr = 0
+    tot_pe_pwr = 0
+    for k in range(-2, 3):
+        st_5 = str(center_st + k * step)
+        if int(st_5) == state["selected_strike"]:
+            tot_ce_pwr += int(sum(state["ce_dom"]["15m"].values()))
+            tot_pe_pwr += int(sum(state["pe_dom"]["15m"].values()))
+        else:
+            info_5 = s_map.get(st_5, {})
+            tot_ce_pwr += int(info_5.get("ce_delta", 0))
+            tot_pe_pwr += int(info_5.get("pe_delta", 0))
 
     ce_g = sum(1 for x in ce_dots_list if x)
     ce_r = 5 - ce_g
@@ -571,7 +576,7 @@ def update_5_strike_chain(idx_name, center_st, s_map):
             prev_pe = hist[0]["pe_raw"] if hist else tot_pe_pwr
             ce_chg = ((tot_ce_pwr - prev_ce) / max(abs(prev_ce), 1)) * 100.0 if hist else 0.0
             pe_chg = ((tot_pe_pwr - prev_pe) / max(abs(prev_pe), 1)) * 100.0 if hist else 0.0
-            sent = "Put Buyers Rising" if tot_pe_pwr > tot_ce_pwr else "Call Buyers Rising"
+            sent = "Put Buyers Strong" if tot_pe_pwr > tot_ce_pwr else "Call Buyers Strong"
             hist.insert(0, {
                 "time": datetime.now(IST).strftime("%I:%M:%S %p"),
                 "ce_raw": tot_ce_pwr, "pe_raw": tot_pe_pwr,
@@ -580,9 +585,12 @@ def update_5_strike_chain(idx_name, center_st, s_map):
                 "pe_red": tot_pe_pwr > 0,
                 "ce_chg": "n/a" if not hist else f"({ce_chg:+.2f}%)",
                 "pe_chg": "n/a" if not hist else f"({pe_chg:+.2f}%)",
+                "ce_dot": "#94a3b8" if not hist or abs(ce_chg) < 0.01 else ("#16a34a" if ce_chg > 0 else "#dc2626"),
+                "pe_dot": "#94a3b8" if not hist or abs(pe_chg) < 0.01 else ("#16a34a" if pe_chg > 0 else "#dc2626"),
                 "sent": sent, "sent_bull": tot_ce_pwr > tot_pe_pwr
             })
             state["power_history"] = hist[:5]
+
 def seed_selected_strike(cfg, pair, now_ist):
     with lock:
         state["chart_data"] = []
@@ -901,10 +909,16 @@ def poll_worker():
             pe_id = int(pair["pe_id"])
             spot_id = int(cfg["spot_id"])
 
-            # Fetch live Quote + Market Depth every 1.5s for Spot, CE, and PE
+            five_ids = []
+            for k_off in range(-2, 3):
+                sk_5 = str(int(sel) + k_off * cfg["step"])
+                if sk_5 in s_map:
+                    five_ids.extend([int(s_map[sk_5]["ce_id"]), int(s_map[sk_5]["pe_id"])])
+
+            # Fetch live Quote + Market Depth every 1.5s for Spot and all 5 strikes
             q_resp = api.quote_data(securities={
                 cfg["idx_exch"]: [spot_id],
-                cfg["seg"]: [ce_id, pe_id]
+                cfg["seg"]: five_ids
             })
             q_data = q_resp.get("data", {}).get("data", {}) if isinstance(q_resp, dict) else {}
 
@@ -916,7 +930,7 @@ def poll_worker():
                 }, cfg["tick"])
 
             fno_q = q_data.get(cfg["seg"], {})
-            for opt_id in (ce_id, pe_id):
+            for opt_id in five_ids:
                 oq = fno_q.get(str(opt_id), {})
                 if not oq:
                     continue
@@ -1611,12 +1625,13 @@ async function poll(){
       <tr>
         <td><b>${h.time}</b> ${idx===0?'<span style="background:#ef4444;color:#fff;font-size:9px;padding:1px 4px;border-radius:3px;">Latest</span>':''}</td>
         <td><span class="${h.ce_pos?'badge-pwr-bull':'badge-pwr-bear'}">${h.ce_txt}</span></td>
-        <td>${h.ce_chg}</td>
+        <td><div>${h.ce_chg}</div><div style="color:${h.ce_dot||'#94a3b8'};font-size:13px;">●</div></td>
         <td><span class="${h.pe_red?'badge-pwr-bear':'badge-pwr-bull'}">${h.pe_txt}</span></td>
-        <td>${h.pe_chg}</td>
+        <td><div>${h.pe_chg}</div><div style="color:${h.pe_dot||'#94a3b8'};font-size:13px;">●</div></td>
         <td><span class="${h.sent_bull?'badge-pwr-bull':'badge-pwr-bear'}">${h.sent}</span></td>
       </tr>
     `).join('');
+
   } catch(e){}
 }
 setInterval(poll, 1000);
