@@ -611,8 +611,9 @@ def update_5_strike_chain(idx_name, center_st, s_map):
             info_5 = s_map.get(st_5, {})
             raw_ce_15m += int(info_5.get("ce_delta", 0))
             raw_pe_15m += int(info_5.get("pe_delta", 0))
-    tot_ce_pwr = int(round(raw_ce_15m / lot_sz))
-    tot_pe_pwr = int(round(raw_pe_15m / lot_sz))
+
+    tot_ce_pwr = int(round((raw_ce_15m / lot_sz) * 5))
+    tot_pe_pwr = int(round((raw_pe_15m / lot_sz) * 5))
 
     ce_g = sum(1 for x in ce_dots_list if x)
     ce_r = 5 - ce_g
