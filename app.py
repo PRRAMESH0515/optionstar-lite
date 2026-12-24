@@ -13,10 +13,12 @@ lock = threading.Lock()
 CLIENT_ID = "1106455254"
 dhan_client = {"api": None, "token": ""}
 
+
 INDEX_CFG = {
     "NIFTY":  {"spot_id": "13", "idx_exch": "IDX_I", "seg": "NSE_FNO", "step": 50,  "tick": 0.25, "lot": 65},
-    "SENSEX": {"spot_id": "51", "idx_exch": "IDX_I", "seg": "NSE_FNO", "step": 100, "tick": 1.00, "lot": 20},
+    "SENSEX": {"spot_id": "51", "idx_exch": "IDX_I", "seg": "BSE_FNO", "step": 100, "tick": 1.00, "lot": 20},
 }
+
 state = {
     "index": "NIFTY",
     "spot": 0.0,
