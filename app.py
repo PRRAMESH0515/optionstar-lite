@@ -710,13 +710,13 @@ def seed_selected_strike(cfg, pair, now_ist):
                         d_map[tf_k][k_px] = d_map[tf_k].get(k_px, 0) + per_bin
                         b_map[tf_k][k_px] = b_map[tf_k].get(k_px, 0.0) + buy_share
                         s_map[tf_k][k_px] = s_map[tf_k].get(k_px, 0.0) + sell_share
- if not chart_pts and ce_ltp > 0 and pe_ltp > 0:
-     cur_t = now_ist.strftime("%H:%M")
-     sc = round(ce_ltp + pe_ltp, 2)
-     chart_pts = [
-         {"t": "09:15", "ce": round(ce_ltp, 2), "pe": round(pe_ltp, 2), "str": sc, "vwap": sc},
-         {"t": cur_t,   "ce": round(ce_ltp, 2), "pe": round(pe_ltp, 2), "str": sc, "vwap": sc},
-     ]
+    if not chart_pts and ce_ltp > 0 and pe_ltp > 0:
+        cur_t = now_ist.strftime("%H:%M")
+        sc = round(ce_ltp + pe_ltp, 2)
+        chart_pts = [
+            {"t": "09:15", "ce": round(ce_ltp, 2), "pe": round(pe_ltp, 2), "str": sc, "vwap": sc},
+            {"t": cur_t,   "ce": round(ce_ltp, 2), "pe": round(pe_ltp, 2), "str": sc, "vwap": sc},
+        ]
 
     pa_res = run_pine_price_action(pa_bars, state["index"] == "SENSEX", pdh, pdl)
     with lock:
