@@ -140,7 +140,7 @@ def run_pine_price_action(bars, is_sensex, pdh=0.0, pdl=0.0):
     vel_thr = 25.0 if is_sensex else 6.5
     min_gain_gamma = 45.0 if is_sensex else 10.0
     max_cap = 55.0 if is_sensex else 20.0
-    min_buf = 15.0 if is_sensex else 5.0
+    min_buf = 12.0 if is_sensex else 4.0
     lock_pts = 60.0 if is_sensex else 20.0
     sr_prox = 35.0 if is_sensex else 10.0
 
@@ -149,13 +149,18 @@ def run_pine_price_action(bars, is_sensex, pdh=0.0, pdl=0.0):
     ce_sm_diff = pe_sm_diff = 0.0
     alpha_ema = 2.0 / (4.0 + 1.0)
 
-    ce_ts_hist, pe_ts_hist = [], []
-    ce_c_hist, pe_c_hist = [], []
-    ce_h_hist, pe_h_hist = [], []
-    ce_l_hist, pe_l_hist = [], []
-    ce_o_hist, pe_o_hist = [], []
-    ce_vw_hist, pe_vw_hist = [], []
-    ce_vel_hist, pe_vel_hist = [], []
+    ce_ts_hist, pe_ts_hist = list(), list()
+    ce_c_hist, pe_c_hist = list(), list()
+    ce_h_hist, pe_h_hist = list(), list()
+    ce_l_hist, pe_l_hist = list(), list()
+    ce_o_hist, pe_o_hist = list(), list()
+    ce_vw_hist, pe_vw_hist = list(), list()
+    ce_vel_hist, pe_vel_hist = list(), list()
+
+    ce_mid_0915 = pe_mid_0915 = 0.0
+    ce_first_rng = pe_first_rng = 0.0
+    ce_orb_hi = pe_orb_hi = 0.0
+    ce_orb_lo = pe_orb_lo = 0.0
 
     active_dir = 0
     last_action_bar = -100
@@ -163,19 +168,43 @@ def run_pine_price_action(bars, is_sensex, pdh=0.0, pdl=0.0):
     last_gamma_exit_bar = -100
     hero_done = False
     is_strong = False
+    t50_trailed = False
+    t100_alerted = False
     entry_px = peak_px = sl_px = 0.0
     entry_time = "--:--"
     side_txt = ""
-    signals = []
+    signals = list()
     dstr_val = 0.0
+
     for idx, b in enumerate(bars):
         ts = b["t"]
         hr, mn = int(ts[:2]), int(ts[3:5])
-        valid_sess = (hr > 9 or (hr == 9 and mn >= 18)) and (hr < 15 or (hr == 15 and mn <= 15))
+        mins_mid = hr * 60 + mn
+        is_first = (hr == 9 and mn == 15)
+        in_orb = (9 * 60 + 15) <= mins_mid < (9 * 60 + 30)
+        orb_locked = mins_mid >= (9 * 60 + 30)
+        valid_sess = (hr > 9 or (hr == 9 and mn >= 16)) and (hr < 15 or (hr == 15 and mn <= 15))
         is_hero_time = (hr == 13 or hr == 14 or (hr == 15 and mn <= 10))
 
         co, ch, cl, cc, cv = b["co"], b["ch"], b["cl"], b["cc"], max(b["cv"], 1.0)
         po, ph, pl, pc, pv = b["po"], b["ph"], b["pl"], b["pc"], max(b["pv"], 1.0)
+
+        if is_first:
+            ce_mid_0915 = round((ch + cl) / 2.0, 2)
+            pe_mid_0915 = round((ph + pl) / 2.0, 2)
+            ce_first_rng = max(ch - cl, 1.0)
+            pe_first_rng = max(ph - pl, 1.0)
+
+        if in_orb:
+            ce_orb_hi = ch if ce_orb_hi == 0.0 else max(ce_orb_hi, ch)
+            ce_orb_lo = cl if ce_orb_lo == 0.0 else min(ce_orb_lo, cl)
+            pe_orb_hi = ph if pe_orb_hi == 0.0 else max(pe_orb_hi, ph)
+            pe_orb_lo = pl if pe_orb_lo == 0.0 else min(pe_orb_lo, pl)
+
+        ce_t50 = round(ce_mid_0915 + 1.30 * ce_first_rng, 2) if ce_mid_0915 > 0 else 0.0
+        ce_t100 = round(ce_mid_0915 + 1.95 * ce_first_rng, 2) if ce_mid_0915 > 0 else 0.0
+        pe_t50 = round(pe_mid_0915 + 1.30 * pe_first_rng, 2) if pe_mid_0915 > 0 else 0.0
+        pe_t100 = round(pe_mid_0915 + 1.95 * pe_first_rng, 2) if pe_mid_0915 > 0 else 0.0
 
         sum_ce_pv += ((ch + cl + cc) / 3.0) * cv
         sum_ce_v += cv
@@ -220,38 +249,41 @@ def run_pine_price_action(bars, is_sensex, pdh=0.0, pdl=0.0):
 
         ce_zero_cross = valid_sess and (ce_ts_hist[-2] <= 0 < ce_ts) and (ce_ts > pe_ts)
         pe_zero_cross = valid_sess and (pe_ts_hist[-2] <= 0 < pe_ts) and (pe_ts > ce_ts)
-
         ce_near_hi = cc >= (max(ce_h_hist[max(0, idx - 45):idx]) * 0.96)
         pe_near_hi = pc >= (max(pe_h_hist[max(0, idx - 45):idx]) * 0.96)
         can_reenter = (idx - last_gamma_exit_bar) >= 12
 
-        ce_vw_bounce = ((idx - last_action_bar) >= 10 and cc > ce_vw and
-                        (cl <= ce_vw * 1.01 or ce_l_hist[-2] <= ce_vw_hist[-2] * 1.01) and
-                        ce_ts > 15 and cc > co and cc > ce_c_hist[-2] and cc > pc)
-        pe_vw_bounce = ((idx - last_action_bar) >= 10 and pc > pe_vw and
-                        (pl <= pe_vw * 1.01 or pe_l_hist[-2] <= pe_vw_hist[-2] * 1.01) and
-                        pe_ts > 15 and pc > po and pc > pe_c_hist[-2] and pc > cc)
+        ce_mid_bounce = (ce_mid_0915 > 0 and (idx - last_action_bar) >= 4 and cl <= ce_mid_0915 * 1.015 and cc > ce_mid_0915 and cc > co and cc > ce_c_hist[-2])
+        pe_mid_bounce = (pe_mid_0915 > 0 and (idx - last_action_bar) >= 4 and pl <= pe_mid_0915 * 1.015 and pc > pe_mid_0915 and pc > po and pc > pe_c_hist[-2])
+
+        ce_orb_break = (orb_locked and ce_orb_hi > 0 and pe_orb_lo > 0 and cc > ce_orb_hi and ce_c_hist[-2] <= ce_orb_hi and pc < pe_orb_lo * 1.03)
+        pe_orb_break = (orb_locked and pe_orb_hi > 0 and ce_orb_lo > 0 and pc > pe_orb_hi and pe_c_hist[-2] <= pe_orb_hi and cc < ce_orb_lo * 1.03)
+
+        ce_vw_bounce = ((idx - last_action_bar) >= 10 and cc > ce_vw and (cl <= ce_vw * 1.01 or ce_l_hist[-2] <= ce_vw_hist[-2] * 1.01) and ce_ts > 15 and cc > co and cc > ce_c_hist[-2] and cc > pc)
+        pe_vw_bounce = ((idx - last_action_bar) >= 10 and pc > pe_vw and (pl <= pe_vw * 1.01 or pe_l_hist[-2] <= pe_vw_hist[-2] * 1.01) and pe_ts > 15 and pc > po and pc > pe_c_hist[-2] and pc > cc)
+
+        ce_above_mid = (ce_mid_0915 <= 0) or (cc > ce_mid_0915)
+        pe_above_mid = (pe_mid_0915 <= 0) or (pc > pe_mid_0915)
 
         ce_swing_low = min(ce_c_hist[max(0, idx - 5):idx + 1])
         pe_swing_low = min(pe_c_hist[max(0, idx - 5):idx + 1])
 
-        ce_enter = (valid_sess and cc > co and cc > ce_c_hist[-2] and
-                    (ce_zero_cross or ce_vw_bounce or (can_reenter and ce_near_hi and ce_ts > 40 and pe_ts < -40 and cc > ce_vw and cc > pc)) and
-                    active_dir != 1)
-        pe_enter = (valid_sess and pc > po and pc > pe_c_hist[-2] and
-                    (pe_zero_cross or pe_vw_bounce or (can_reenter and pe_near_hi and pe_ts > 40 and ce_ts < -40 and pc > pe_vw and pc > cc)) and
-                    active_dir != -1)
-
+        ce_enter = (valid_sess and ce_above_mid and cc > co and cc > ce_c_hist[-2] and (ce_mid_bounce or ce_orb_break or ce_zero_cross or ce_vw_bounce or (can_reenter and ce_near_hi and ce_ts > 40 and pe_ts < -40 and cc > ce_vw and cc > pc)) and active_dir != 1)
+        pe_enter = (valid_sess and pe_above_mid and pc > po and pc > pe_c_hist[-2] and (pe_mid_bounce or pe_orb_break or pe_zero_cross or pe_vw_bounce or (can_reenter and pe_near_hi and pe_ts > 40 and ce_ts < -40 and pc > pe_vw and pc > cc)) and active_dir != -1)
         if ce_enter:
-            sl_px = round(max(cc - max_cap, min(ce_swing_low, cc - min_buf)), 2)
+            raw_sl = (ce_mid_0915 - min_buf) if (ce_mid_bounce and ce_mid_0915 > 0) else min(ce_swing_low, cc - min_buf)
+            sl_px = round(max(cc - max_cap, raw_sl), 2)
             active_dir = 1; last_action_bar = idx; entry_px = cc; peak_px = cc
-            entry_time = ts; side_txt = "CALL"; is_strong = False
-            signals.append({"t": ts, "txt": f"▲ Buy CALL ₹{cc:.2f} | SL ₹{sl_px:.2f}", "clr": "#10b981"})
+            entry_time = ts; side_txt = "CALL"; is_strong = False; t50_trailed = False; t100_alerted = False
+            kind = "🎯 MID BOUNCE CALL" if ce_mid_bounce else ("🚀 ORB BREAK CALL" if ce_orb_break else "▲ Buy CALL")
+            signals.append({"t": ts, "txt": f"{kind} ₹{cc:.2f} | SL ₹{sl_px:.2f}", "clr": "#10b981"})
         elif pe_enter:
-            sl_px = round(max(pc - max_cap, min(pe_swing_low, pc - min_buf)), 2)
+            raw_sl = (pe_mid_0915 - min_buf) if (pe_mid_bounce and pe_mid_0915 > 0) else min(pe_swing_low, pc - min_buf)
+            sl_px = round(max(pc - max_cap, raw_sl), 2)
             active_dir = -1; last_action_bar = idx; entry_px = pc; peak_px = pc
-            entry_time = ts; side_txt = "PUT"; is_strong = False
-            signals.append({"t": ts, "txt": f"▼ Buy PUT ₹{pc:.2f} | SL ₹{sl_px:.2f}", "clr": "#ef4444"})
+            entry_time = ts; side_txt = "PUT"; is_strong = False; t50_trailed = False; t100_alerted = False
+            kind = "🎯 MID BOUNCE PUT" if pe_mid_bounce else ("🚀 ORB BREAK PUT" if pe_orb_break else "▼ Buy PUT")
+            signals.append({"t": ts, "txt": f"{kind} ₹{pc:.2f} | SL ₹{sl_px:.2f}", "clr": "#ef4444"})
 
         if active_dir == 1:
             peak_px = max(peak_px, ch)
@@ -278,42 +310,64 @@ def run_pine_price_action(bars, is_sensex, pdh=0.0, pdl=0.0):
                 hero_done = True
                 signals.append({"t": ts, "txt": f"⚡ PE HEROZERO ₹{pc:.2f}", "clr": "#f97316"})
 
-        ce_gamma = (active_dir == 1 and idx >= 5 and max(ce_vel_hist[idx - 4:idx]) > vel_thr and
-                    ce_vel < ce_vel_hist[-2] * 0.65 and cc < ce_c_hist[-2] and cc > entry_px + min_gain_gamma and (idx - last_action_bar >= 5))
-        pe_gamma = (active_dir == -1 and idx >= 5 and max(pe_vel_hist[idx - 4:idx]) > vel_thr and
-                    pe_vel < pe_vel_hist[-2] * 0.65 and pc < pe_c_hist[-2] and pc > entry_px + min_gain_gamma and (idx - last_action_bar >= 5))
+        if active_dir == 1 and orb_locked and ce_t50 > 0 and ce_orb_hi > 0 and ch >= ce_t50 and not t50_trailed:
+            t50_trailed = True
+            sl_px = round(max(sl_px, ce_orb_hi), 2)
+        if active_dir == -1 and orb_locked and pe_t50 > 0 and pe_orb_hi > 0 and ph >= pe_t50 and not t50_trailed:
+            t50_trailed = True
+            sl_px = round(max(sl_px, pe_orb_hi), 2)
+
+        if active_dir == 1 and orb_locked and ce_t100 > 0 and ch >= ce_t100 and not t100_alerted:
+            t100_alerted = True
+            signals.append({"t": ts, "txt": f"🎯 100% TGT HIT ₹{ch:.2f}", "clr": "#3b82f6"})
+        if active_dir == -1 and orb_locked and pe_t100 > 0 and ph >= pe_t100 and not t100_alerted:
+            t100_alerted = True
+            signals.append({"t": ts, "txt": f"🎯 100% TGT HIT ₹{ph:.2f}", "clr": "#3b82f6"})
+
+        ce_gamma_ok = (not is_strong) or (cc < ce_vw)
+        pe_gamma_ok = (not is_strong) or (pc < pe_vw)
+
+        ce_gamma = (active_dir == 1 and ce_gamma_ok and idx >= 5 and max(ce_vel_hist[idx - 4:idx]) > vel_thr and ce_vel < ce_vel_hist[-2] * 0.65 and cc < ce_c_hist[-2] and cc > entry_px + min_gain_gamma and (idx - last_action_bar >= 5))
+        pe_gamma = (active_dir == -1 and pe_gamma_ok and idx >= 5 and max(pe_vel_hist[idx - 4:idx]) > vel_thr and pe_vel < pe_vel_hist[-2] * 0.65 and pc < pe_c_hist[-2] and pc > entry_px + min_gain_gamma and (idx - last_action_bar >= 5))
 
         ce_sl_hit = (active_dir == 1 and sl_px > 0 and cl <= sl_px and (idx - last_action_bar >= 2))
         pe_sl_hit = (active_dir == -1 and sl_px > 0 and pl <= sl_px and (idx - last_action_bar >= 2))
         can_exit = (idx - last_action_bar >= 6)
 
         if active_dir == 1 and (ce_sl_hit or (can_exit and (ce_gamma or (ce_ts < 0 and cc < ce_vw * 0.97 and ce_c_hist[-2] < ce_vw_hist[-2] * 0.97)))):
-            tag = "🛑 SL EXIT CALL" if ce_sl_hit else ("🔴 GAMMA EXIT CALL" if ce_gamma else "✖ EXIT CALL")
+            tag = ("💰 TRAIL SL EXIT CALL" if t50_trailed else "🛑 SL EXIT CALL") if ce_sl_hit else ("🔴 GAMMA EXIT CALL" if ce_gamma else "✖ EXIT CALL")
             if ce_gamma:
                 last_gamma_exit_bar = idx
             active_dir = 0; is_strong = False; last_action_bar = idx
             signals.append({"t": ts, "txt": f"{tag} @ ₹{cc:.2f}", "clr": "#eab308"})
         elif active_dir == -1 and (pe_sl_hit or (can_exit and (pe_gamma or (pe_ts < 0 and pc < pe_vw * 0.97 and pe_c_hist[-2] < pe_vw_hist[-2] * 0.97)))):
-            tag = "🛑 SL EXIT PUT" if pe_sl_hit else ("🔴 GAMMA EXIT PUT" if pe_gamma else "✖ EXIT PUT")
+            tag = ("💰 TRAIL SL EXIT PUT" if t50_trailed else "🛑 SL EXIT PUT") if pe_sl_hit else ("🔴 GAMMA EXIT PUT" if pe_gamma else "✖ EXIT PUT")
             if pe_gamma:
                 last_gamma_exit_bar = idx
             active_dir = 0; is_strong = False; last_action_bar = idx
             signals.append({"t": ts, "txt": f"{tag} @ ₹{pc:.2f}", "clr": "#eab308"})
 
-    sl_at_cost = (active_dir != 0 and (peak_px - entry_px) >= lock_pts)
+    sl_at_cost = (active_dir != 0 and (peak_px - entry_px) >= lock_pts and not t50_trailed)
     eff_sl = entry_px if sl_at_cost else sl_px
     if active_dir == 0:
         status_txt = "⏸ WAIT · NO TRADE"
         status_bg = "#334155"
     else:
         st_prefix = f"🔥 STRONG {side_txt} · " if is_strong else ""
-        status_txt = f"🔒 SL AT COST · {st_prefix}HOLD" if sl_at_cost else f"✅ {st_prefix}BUY {side_txt}"
+        if t50_trailed:
+            status_txt = f"💰 50% TRAILED · {st_prefix}HOLD"
+        elif sl_at_cost:
+            status_txt = f"🔒 SL AT COST · {st_prefix}HOLD"
+        else:
+            status_txt = f"✅ {st_prefix}BUY {side_txt}"
         status_bg = "#7e22ce" if is_strong else ("#059669" if active_dir == 1 else "#dc2626")
 
     return {
         "status": status_txt, "status_bg": status_bg, "active_dir": active_dir,
         "entry_px": round(entry_px, 2), "sl_px": round(eff_sl, 2), "peak_px": round(peak_px, 2),
-        "entry_time": entry_time, "side": side_txt, "strong": is_strong,
+        "entry_time": entry_time, "side": side_txt, "strong": is_strong, "t50_trailed": t50_trailed,
+        "ce_mid": ce_mid_0915, "pe_mid": pe_mid_0915,
+        "ce_t50": ce_t50, "ce_t100": ce_t100, "pe_t50": pe_t50, "pe_t100": pe_t100,
         "dstr": round(dstr_val, 1), "ce_ts": round(ce_ts_hist[-1], 0) if ce_ts_hist else 0,
         "pe_ts": round(pe_ts_hist[-1], 0) if pe_ts_hist else 0,
         "ce_vwap": round(ce_vw_hist[-1], 2) if ce_vw_hist else 0.0,
@@ -323,6 +377,7 @@ def run_pine_price_action(bars, is_sensex, pdh=0.0, pdl=0.0):
         "near_sup": pdl > 0 and abs(state["spot"] - pdl) <= sr_prox,
         "signals": list(reversed(signals))
     }
+
 def build_dex_panel(dom_bucket, buy_bucket, sell_bucket, all_tf_dom, ltp, base_tick):
     empty_trap = {
         "has_trap": False, "status": "NO TRAP DETECTED", "clr": "#94a3b8",
@@ -512,9 +567,9 @@ def init_index(idx_name):
 def update_5_strike_chain(idx_name, center_st, s_map):
     cfg = INDEX_CFG[idx_name]
     step = cfg["step"]
-    rows = []
-    ce_dots_list = []
-    pe_dots_list = []
+    rows = list()
+    ce_dots_list = list()
+    pe_dots_list = list()
 
     for k in range(-2, 3):
         st = center_st + k * step
@@ -547,8 +602,8 @@ def update_5_strike_chain(idx_name, center_st, s_map):
     for k in range(-2, 3):
         st_5 = str(center_st + k * step)
         if int(st_5) == state["selected_strike"]:
-            tot_ce_pwr += int(sum(state["ce_dom"]["15m"].values()))
-            tot_pe_pwr += int(sum(state["pe_dom"]["15m"].values()))
+            tot_ce_pwr += int(sum(state["ce_dom"]["15m"].values())) or int(sum(state["ce_dom"]["day"].values()))
+            tot_pe_pwr += int(sum(state["pe_dom"]["15m"].values())) or int(sum(state["pe_dom"]["day"].values()))
         else:
             info_5 = s_map.get(st_5, {})
             tot_ce_pwr += int(info_5.get("ce_delta", 0))
@@ -572,10 +627,10 @@ def update_5_strike_chain(idx_name, center_st, s_map):
         if now_ts - state["last_pwr_snap"] >= 20 and (tot_ce_pwr != 0 or tot_pe_pwr != 0):
             state["last_pwr_snap"] = now_ts
             hist = state["power_history"]
-            prev_ce = hist[0]["ce_raw"] if hist else tot_ce_pwr
-            prev_pe = hist[0]["pe_raw"] if hist else tot_pe_pwr
-            ce_chg = ((tot_ce_pwr - prev_ce) / max(abs(prev_ce), 1)) * 100.0 if hist else 0.0
-            pe_chg = ((tot_pe_pwr - prev_pe) / max(abs(prev_pe), 1)) * 100.0 if hist else 0.0
+            prev_ce = hist[0]["ce_raw"] if len(hist) > 0 else tot_ce_pwr
+            prev_pe = hist[0]["pe_raw"] if len(hist) > 0 else tot_pe_pwr
+            ce_chg = ((tot_ce_pwr - prev_ce) / max(abs(prev_ce), 1)) * 100.0 if len(hist) > 0 else 0.0
+            pe_chg = ((tot_pe_pwr - prev_pe) / max(abs(prev_pe), 1)) * 100.0 if len(hist) > 0 else 0.0
             sent = "Put Buyers Strong" if tot_pe_pwr > tot_ce_pwr else "Call Buyers Strong"
             hist.insert(0, {
                 "time": datetime.now(IST).strftime("%I:%M:%S %p"),
@@ -583,13 +638,14 @@ def update_5_strike_chain(idx_name, center_st, s_map):
                 "ce_txt": fmt_indian(tot_ce_pwr), "pe_txt": fmt_indian(tot_pe_pwr),
                 "ce_pos": tot_ce_pwr >= 0,
                 "pe_red": tot_pe_pwr > 0,
-                "ce_chg": "n/a" if not hist else f"({ce_chg:+.2f}%)",
-                "pe_chg": "n/a" if not hist else f"({pe_chg:+.2f}%)",
-                "ce_dot": "#94a3b8" if not hist or abs(ce_chg) < 0.01 else ("#16a34a" if ce_chg > 0 else "#dc2626"),
-                "pe_dot": "#94a3b8" if not hist or abs(pe_chg) < 0.01 else ("#16a34a" if pe_chg > 0 else "#dc2626"),
+                "ce_chg": "n/a" if len(hist) == 0 else f"({ce_chg:+.2f}%)",
+                "pe_chg": "n/a" if len(hist) == 0 else f"({pe_chg:+.2f}%)",
+                "ce_dot": "#94a3b8" if len(hist) == 0 or abs(ce_chg) < 0.01 else ("#16a34a" if ce_chg > 0 else "#dc2626"),
+                "pe_dot": "#94a3b8" if len(hist) == 0 or abs(pe_chg) < 0.01 else ("#16a34a" if pe_chg > 0 else "#dc2626"),
                 "sent": sent, "sent_bull": tot_ce_pwr > tot_pe_pwr
             })
             state["power_history"] = hist[:5]
+
 
 def seed_selected_strike(cfg, pair, now_ist):
     with lock:
@@ -1466,8 +1522,8 @@ function drawPaChart(d){
     ctx.fillStyle = (s.clr === '#eab308' || s.clr === '#10b981') ? '#000' : '#fff';
     ctx.fillText(labelTxt, x - tw / 2 + 5, boxY + 11);
   });
-
-  if (!wrap.dataset.scrolled){
+  const nearRight = (wrap.scrollWidth - wrap.clientWidth - wrap.scrollLeft) < 140;
+  if (!wrap.dataset.scrolled || nearRight){
     wrap.scrollLeft = wrap.scrollWidth;
     wrap.dataset.scrolled = '1';
   }
