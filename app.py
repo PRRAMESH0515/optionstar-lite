@@ -599,13 +599,14 @@ def update_5_strike_chain(idx_name, center_st, s_map):
             "meter": f"{abs(c_ltp - p_ltp):.2f}"
         })
 
+    # Cumulative Intraday (DAY) Net OrderPrint Delta across ALL 5 strikes (matches OptionStar Power History)
     tot_ce_pwr = 0
     tot_pe_pwr = 0
     for k in range(-2, 3):
         st_5 = str(center_st + k * step)
         if int(st_5) == state["selected_strike"]:
-            tot_ce_pwr += int(sum(state["ce_dom"]["15m"].values())) or int(sum(state["ce_dom"]["day"].values()))
-            tot_pe_pwr += int(sum(state["pe_dom"]["15m"].values())) or int(sum(state["pe_dom"]["day"].values()))
+            tot_ce_pwr += int(sum(state["ce_dom"]["day"].values()))
+            tot_pe_pwr += int(sum(state["pe_dom"]["day"].values()))
         else:
             info_5 = s_map.get(st_5, {})
             tot_ce_pwr += int(info_5.get("ce_delta", 0))
@@ -626,13 +627,15 @@ def update_5_strike_chain(idx_name, center_st, s_map):
             "ce_dots": ce_dots_list, "pe_dots": pe_dots_list,
             "ce_cnt": f"({ce_g}G/{ce_r}R)", "pe_cnt": f"({pe_g}G/{pe_r}R)"
         }
-        if now_ts - state["last_pwr_snap"] >= 20 and (tot_ce_pwr != 0 or tot_pe_pwr != 0):
+        hist = state["power_history"]
+        prev_ce = hist[0]["ce_raw"] if len(hist) > 0 else tot_ce_pwr
+        prev_pe = hist[0]["pe_raw"] if len(hist) > 0 else tot_pe_pwr
+        ce_chg = ((tot_ce_pwr - prev_ce) / max(abs(prev_ce), 1)) * 100.0 if len(hist) > 0 else 0.0
+        pe_chg = ((tot_pe_pwr - prev_pe) / max(abs(prev_pe), 1)) * 100.0 if len(hist) > 0 else 0.0
+        sig_shift = (len(hist) == 0) or (abs(ce_chg) >= 2.0) or (abs(pe_chg) >= 2.0) or ((now_ts - state["last_pwr_snap"]) >= 180)
+
+        if sig_shift and (tot_ce_pwr != 0 or tot_pe_pwr != 0):
             state["last_pwr_snap"] = now_ts
-            hist = state["power_history"]
-            prev_ce = hist[0]["ce_raw"] if len(hist) > 0 else tot_ce_pwr
-            prev_pe = hist[0]["pe_raw"] if len(hist) > 0 else tot_pe_pwr
-            ce_chg = ((tot_ce_pwr - prev_ce) / max(abs(prev_ce), 1)) * 100.0 if len(hist) > 0 else 0.0
-            pe_chg = ((tot_pe_pwr - prev_pe) / max(abs(prev_pe), 1)) * 100.0 if len(hist) > 0 else 0.0
             sent = "Put Buyers Strong" if tot_pe_pwr > tot_ce_pwr else "Call Buyers Strong"
             hist.insert(0, {
                 "time": datetime.now(IST).strftime("%I:%M:%S %p"),
@@ -640,13 +643,14 @@ def update_5_strike_chain(idx_name, center_st, s_map):
                 "ce_txt": fmt_indian(tot_ce_pwr), "pe_txt": fmt_indian(tot_pe_pwr),
                 "ce_pos": tot_ce_pwr >= 0,
                 "pe_red": tot_pe_pwr > 0,
-                "ce_chg": "n/a" if len(hist) == 0 else f"({ce_chg:+.2f}%)",
-                "pe_chg": "n/a" if len(hist) == 0 else f"({pe_chg:+.2f}%)",
+                "ce_chg": "N/A" if len(hist) == 0 else f"({ce_chg:+.2f}%)",
+                "pe_chg": "N/A" if len(hist) == 0 else f"({pe_chg:+.2f}%)",
                 "ce_dot": "#94a3b8" if len(hist) == 0 or abs(ce_chg) < 0.01 else ("#16a34a" if ce_chg > 0 else "#dc2626"),
                 "pe_dot": "#94a3b8" if len(hist) == 0 or abs(pe_chg) < 0.01 else ("#16a34a" if pe_chg > 0 else "#dc2626"),
                 "sent": sent, "sent_bull": tot_ce_pwr > tot_pe_pwr
             })
             state["power_history"] = hist[:5]
+    
 
 
 def seed_selected_strike(cfg, pair, now_ist):
