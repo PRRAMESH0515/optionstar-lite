@@ -17,7 +17,6 @@ INDEX_CFG = {
     "NIFTY":  {"spot_id": "13", "idx_exch": "IDX_I", "seg": "NSE_FNO", "step": 50,  "tick": 0.25, "lot": 65},
     "SENSEX": {"spot_id": "51", "idx_exch": "IDX_I", "seg": "NSE_FNO", "step": 100, "tick": 1.00, "lot": 20},
 }
-
 state = {
     "index": "NIFTY",
     "spot": 0.0,
@@ -874,17 +873,16 @@ def poll_worker():
                         pass
                 from dhanhq import DhanContext, MarketFeed
                 feed_seg = 2 if idx == "NIFTY" else 8
-                instruments = [(0, str(cfg["spot_id"]), 21)]
-                for k_off in range(-2, 3):
-                    st_k = str(int(sel) + k_off * cfg["step"])
-                    if st_k in s_map:
-                        instruments.append((feed_seg, str(s_map[st_k]["ce_id"]), 21))
-                        instruments.append((feed_seg, str(s_map[st_k]["pe_id"]), 21))
+                pair = s_map[sel]
+                instruments = [
+                    (0, str(cfg["spot_id"]), 21),
+                    (feed_seg, str(pair["ce_id"]), 21),
+                    (feed_seg, str(pair["pe_id"]), 21),
+                ]
                 feed = MarketFeed(DhanContext(CLIENT_ID, tok), instruments, "v2")
                 active_sub = sub_key
                 with lock:
-                    state["last_update"] = "WS Connected · 5 Strikes Live"
-
+                    state["last_update"] = "WS Connected · Live"
             feed.run_forever()
             pkt = feed.get_data()
             if pkt and isinstance(pkt, dict):
