@@ -600,15 +600,19 @@ def update_5_strike_chain(idx_name, center_st, s_map):
         })
 
     lot_sz = max(int(cfg.get("lot", 20)), 1)
-    tot_ce_pwr = 0
-    tot_pe_pwr = 0
+    raw_ce_15m = 0
+    raw_pe_15m = 0
     for k in range(-2, 3):
-        info_5 = s_map.get(str(center_st + k * step), {})
-        tot_ce_pwr += int(info_5.get("ce_oi_chg", 0))
-        tot_pe_pwr += int(info_5.get("pe_oi_chg", 0))
-    tot_ce_pwr = int(round(tot_ce_pwr / lot_sz))
-    tot_pe_pwr = int(round(tot_pe_pwr / lot_sz))
-
+        st_5 = str(center_st + k * step)
+        if int(st_5) == state["selected_strike"]:
+            raw_ce_15m += int(sum(state["ce_dom"]["15m"].values()))
+            raw_pe_15m += int(sum(state["pe_dom"]["15m"].values()))
+        else:
+            info_5 = s_map.get(st_5, {})
+            raw_ce_15m += int(info_5.get("ce_delta", 0))
+            raw_pe_15m += int(info_5.get("pe_delta", 0))
+    tot_ce_pwr = int(round(raw_ce_15m / lot_sz))
+    tot_pe_pwr = int(round(raw_pe_15m / lot_sz))
 
     ce_g = sum(1 for x in ce_dots_list if x)
     ce_r = 5 - ce_g
@@ -779,6 +783,24 @@ def seed_selected_strike(cfg, pair, now_ist):
                         d_map[tf_k][k_px] = d_map[tf_k].get(k_px, 0) + per_bin
                         b_map[tf_k][k_px] = b_map[tf_k].get(k_px, 0.0) + buy_share
                         s_map[tf_k][k_px] = s_map[tf_k].get(k_px, 0.0) + sell_share
+
+    for k_nb in (-2, -1, 1, 2):
+        st_nb = str(state["selected_strike"] + k_nb * cfg["step"])
+        nb_pair = state["strike_map"].get(st_nb)
+        if not nb_pair:
+            continue
+        try:
+            c_nb = api.intraday_minute_data(str(nb_pair["ce_id"]), cfg["seg"], "OPTIDX", f_dt, t_dt).get("data", {})
+            p_nb = api.intraday_minute_data(str(nb_pair["pe_id"]), cfg["seg"], "OPTIDX", f_dt, t_dt).get("data", {})
+            c_len, p_len = len(c_nb.get("close", [])), len(p_nb.get("close", []))
+            c_d15 = sum(int(round(((float(c_nb["close"][j]) - float(c_nb["open"][j])) / max(float(c_nb["high"][j]) - float(c_nb["low"][j]), step_sz)) * float(c_nb["volume"][j] or 0))) for j in range(max(0, c_len - 15), c_len))
+            p_d15 = sum(int(round(((float(p_nb["close"][j]) - float(p_nb["open"][j])) / max(float(p_nb["high"][j]) - float(p_nb["low"][j]), step_sz)) * float(p_nb["volume"][j] or 0))) for j in range(max(0, p_len - 15), p_len))
+            with lock:
+                state["strike_map"][st_nb]["ce_delta"] = c_d15
+                state["strike_map"][st_nb]["pe_delta"] = p_d15
+        except Exception:
+            pass
+
     if not chart_pts and ce_ltp > 0 and pe_ltp > 0:
         cur_t = now_ist.strftime("%H:%M")
         sc = round(ce_ltp + pe_ltp, 2)
