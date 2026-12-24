@@ -612,8 +612,8 @@ def update_5_strike_chain(idx_name, center_st, s_map):
             raw_ce_15m += int(info_5.get("ce_delta", 0))
             raw_pe_15m += int(info_5.get("pe_delta", 0))
 
-    tot_ce_pwr = int(round((raw_ce_15m / lot_sz) * 5))
-    tot_pe_pwr = int(round((raw_pe_15m / lot_sz) * 5))
+    tot_ce_pwr = int(round(raw_ce_15m / lot_sz))
+    tot_pe_pwr = int(round(raw_pe_15m / lot_sz))
 
     ce_g = sum(1 for x in ce_dots_list if x)
     ce_r = 5 - ce_g
@@ -630,6 +630,9 @@ def update_5_strike_chain(idx_name, center_st, s_map):
             "ce_dots": ce_dots_list, "pe_dots": pe_dots_list,
             "ce_cnt": f"({ce_g}G/{ce_r}R)", "pe_cnt": f"({pe_g}G/{pe_r}R)"
         }
+        # Wait until initial historical seed finishes so partial startup ticks never cause -2500% spikes
+        if len(state.get("chart_data", [])) < 3:
+            return
         hist = state["power_history"]
         elapsed = now_ts - state["last_pwr_snap"]
         prev_ce = hist[0]["ce_raw"] if len(hist) > 0 else tot_ce_pwr
@@ -637,7 +640,7 @@ def update_5_strike_chain(idx_name, center_st, s_map):
         ce_chg = ((tot_ce_pwr - prev_ce) / max(abs(prev_ce), 1)) * 100.0 if len(hist) > 0 else 0.0
         pe_chg = ((tot_pe_pwr - prev_pe) / max(abs(prev_pe), 1)) * 100.0 if len(hist) > 0 else 0.0
 
-        sig_shift = (len(hist) == 0) or (elapsed >= 10 and (abs(ce_chg) >= 15.0 or abs(pe_chg) >= 5.0 or elapsed >= 60))
+        sig_shift = (len(hist) == 0) or (elapsed >= 15 and (abs(ce_chg) >= 8.0 or abs(pe_chg) >= 5.0 or elapsed >= 60))
 
         if sig_shift and (tot_ce_pwr != 0 or tot_pe_pwr != 0):
             state["last_pwr_snap"] = now_ts
