@@ -599,18 +599,22 @@ def update_5_strike_chain(idx_name, center_st, s_map):
             "meter": f"{abs(c_ltp - p_ltp):.2f}"
         })
 
-    # Cumulative Intraday (DAY) Net OrderPrint Delta across ALL 5 strikes (matches OptionStar Power History)
-    tot_ce_pwr = 0
-    tot_pe_pwr = 0
+    # 5-Strike Net OrderPrint Delta in LOTS (÷ lot size) over 5m/15m window (matches OptionStar 8,772 & 5,37,623)
+    lot_sz = max(int(cfg.get("lot", 20)), 1)
+    raw_ce_sum = 0
+    raw_pe_sum = 0
     for k in range(-2, 3):
         st_5 = str(center_st + k * step)
         if int(st_5) == state["selected_strike"]:
-            tot_ce_pwr += int(sum(state["ce_dom"]["day"].values()))
-            tot_pe_pwr += int(sum(state["pe_dom"]["day"].values()))
+            raw_ce_sum += int(sum(state["ce_dom"]["5m"].values())) or int(sum(state["ce_dom"]["15m"].values()))
+            raw_pe_sum += int(sum(state["pe_dom"]["5m"].values())) or int(sum(state["pe_dom"]["15m"].values()))
         else:
             info_5 = s_map.get(st_5, {})
-            tot_ce_pwr += int(info_5.get("ce_delta", 0))
-            tot_pe_pwr += int(info_5.get("pe_delta", 0))
+            raw_ce_sum += int(info_5.get("ce_delta", 0))
+            raw_pe_sum += int(info_5.get("pe_delta", 0))
+
+    tot_ce_pwr = int(round(raw_ce_sum / lot_sz))
+    tot_pe_pwr = int(round(raw_pe_sum / lot_sz))
 
     ce_g = sum(1 for x in ce_dots_list if x)
     ce_r = 5 - ce_g
@@ -628,11 +632,14 @@ def update_5_strike_chain(idx_name, center_st, s_map):
             "ce_cnt": f"({ce_g}G/{ce_r}R)", "pe_cnt": f"({pe_g}G/{pe_r}R)"
         }
         hist = state["power_history"]
+        elapsed = now_ts - state["last_pwr_snap"]
         prev_ce = hist[0]["ce_raw"] if len(hist) > 0 else tot_ce_pwr
         prev_pe = hist[0]["pe_raw"] if len(hist) > 0 else tot_pe_pwr
         ce_chg = ((tot_ce_pwr - prev_ce) / max(abs(prev_ce), 1)) * 100.0 if len(hist) > 0 else 0.0
         pe_chg = ((tot_pe_pwr - prev_pe) / max(abs(prev_pe), 1)) * 100.0 if len(hist) > 0 else 0.0
-        sig_shift = (len(hist) == 0) or (abs(ce_chg) >= 2.0) or (abs(pe_chg) >= 2.0) or ((now_ts - state["last_pwr_snap"]) >= 180)
+
+        # Minimum 10s cooldown + log on meaningful surge/drop (>=15% CE or >=5% PE) or every 60s
+        sig_shift = (len(hist) == 0) or (elapsed >= 10 and (abs(ce_chg) >= 15.0 or abs(pe_chg) >= 5.0 or elapsed >= 60))
 
         if sig_shift and (tot_ce_pwr != 0 or tot_pe_pwr != 0):
             state["last_pwr_snap"] = now_ts
@@ -650,8 +657,6 @@ def update_5_strike_chain(idx_name, center_st, s_map):
                 "sent": sent, "sent_bull": tot_ce_pwr > tot_pe_pwr
             })
             state["power_history"] = hist[:5]
-    
-
 
 def seed_selected_strike(cfg, pair, now_ist):
     with lock:
