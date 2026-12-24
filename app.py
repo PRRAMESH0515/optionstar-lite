@@ -1038,14 +1038,20 @@ def poll_worker():
                             state["strike_map"][sk]["pe_ltp"] = float(pe_leg.get("last_price", 0) or 0)
                             c_oi = int(ce_leg.get("oi", 0) or 0)
                             p_oi = int(pe_leg.get("oi", 0) or 0)
-                            c_poi = int(ce_leg.get("prev_oi", 0) or ce_leg.get("previous_oi", 0) or 0)
-                            p_poi = int(pe_leg.get("prev_oi", 0) or pe_leg.get("previous_oi", 0) or 0)
-                            if c_poi <= 0 and c_oi > 0:
-                                c_poi = state["strike_map"][sk].setdefault("ce_base_oi", c_oi)
-                            if p_poi <= 0 and p_oi > 0:
-                                p_poi = state["strike_map"][sk].setdefault("pe_base_oi", p_oi)
-                            state["strike_map"][sk]["ce_oi_chg"] = c_oi - c_poi
-                            state["strike_map"][sk]["pe_oi_chg"] = p_oi - p_poi
+                            # Fetch yesterday's closing OI once per strike so (c_oi - prev_oi) matches OptionStar 1:1
+                            if "ce_prev_day_oi" not in state["strike_map"][sk]:
+                                try:
+                                    d_to = datetime.now(IST).strftime("%Y-%m-%d")
+                                    d_fr = (datetime.now(IST) - timedelta(days=5)).strftime("%Y-%m-%d")
+                                    ch_r = api.historical_daily_data(str(state["strike_map"][sk]["ce_id"]), cfg["seg"], "OPTIDX", d_fr, d_to, oi=True).get("data", {})
+                                    ph_r = api.historical_daily_data(str(state["strike_map"][sk]["pe_id"]), cfg["seg"], "OPTIDX", d_fr, d_to, oi=True).get("data", {})
+                                    state["strike_map"][sk]["ce_prev_day_oi"] = int(ch_r["oi"][-2]) if len(ch_r.get("oi", [])) >= 2 else c_oi
+                                    state["strike_map"][sk]["pe_prev_day_oi"] = int(ph_r["oi"][-2]) if len(ph_r.get("oi", [])) >= 2 else p_oi
+                                except Exception:
+                                    state["strike_map"][sk]["ce_prev_day_oi"] = c_oi
+                                    state["strike_map"][sk]["pe_prev_day_oi"] = p_oi
+                            state["strike_map"][sk]["ce_oi_chg"] = c_oi - state["strike_map"][sk]["ce_prev_day_oi"]
+                            state["strike_map"][sk]["pe_oi_chg"] = p_oi - state["strike_map"][sk]["pe_prev_day_oi"]
                     s_map = dict(state["strike_map"])
 
             update_5_strike_chain(idx, int(sel), s_map)
