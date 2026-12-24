@@ -599,15 +599,16 @@ def update_5_strike_chain(idx_name, center_st, s_map):
             "meter": f"{abs(c_ltp - p_ltp):.2f}"
         })
 
+    lot_sz = max(int(cfg.get("lot", 20)), 1)
     tot_ce_pwr = 0
     tot_pe_pwr = 0
     for k in range(-2, 3):
         info_5 = s_map.get(str(center_st + k * step), {})
         tot_ce_pwr += int(info_5.get("ce_oi_chg", 0))
         tot_pe_pwr += int(info_5.get("pe_oi_chg", 0))
-    if tot_ce_pwr == 0 and tot_pe_pwr == 0:
-        tot_ce_pwr = int(sum(state["ce_dom"]["15m"].values()))
-        tot_pe_pwr = int(sum(state["pe_dom"]["15m"].values()))
+    tot_ce_pwr = int(round(tot_ce_pwr / lot_sz))
+    tot_pe_pwr = int(round(tot_pe_pwr / lot_sz))
+
 
     ce_g = sum(1 for x in ce_dots_list if x)
     ce_r = 5 - ce_g
@@ -1036,11 +1037,15 @@ def poll_worker():
                             state["strike_map"][sk]["ce_ltp"] = float(ce_leg.get("last_price", 0) or 0)
                             state["strike_map"][sk]["pe_ltp"] = float(pe_leg.get("last_price", 0) or 0)
                             c_oi = int(ce_leg.get("oi", 0) or 0)
-                            c_poi = int(ce_leg.get("previous_oi", 0) or 0)
                             p_oi = int(pe_leg.get("oi", 0) or 0)
-                            p_poi = int(pe_leg.get("previous_oi", 0) or 0)
-                            state["strike_map"][sk]["ce_oi_chg"] = (c_oi - c_poi) if c_poi > 0 else c_oi
-                            state["strike_map"][sk]["pe_oi_chg"] = (p_oi - p_poi) if p_poi > 0 else p_oi
+                            c_poi = int(ce_leg.get("prev_oi", 0) or ce_leg.get("previous_oi", 0) or 0)
+                            p_poi = int(pe_leg.get("prev_oi", 0) or pe_leg.get("previous_oi", 0) or 0)
+                            if c_poi <= 0 and c_oi > 0:
+                                c_poi = state["strike_map"][sk].setdefault("ce_base_oi", c_oi)
+                            if p_poi <= 0 and p_oi > 0:
+                                p_poi = state["strike_map"][sk].setdefault("pe_base_oi", p_oi)
+                            state["strike_map"][sk]["ce_oi_chg"] = c_oi - c_poi
+                            state["strike_map"][sk]["pe_oi_chg"] = p_oi - p_poi
                     s_map = dict(state["strike_map"])
 
             update_5_strike_chain(idx, int(sel), s_map)
