@@ -823,7 +823,8 @@ def seed_selected_strike(cfg, pair, now_ist):
         state["pe_buy_tf"], state["pe_sell_tf"] = pe_buy_tf, pe_sell_tf
         state["max_ce_vol"], state["max_pe_vol"] = max_ce_vol, max_pe_vol
         state["pa"] = pa_res
-        state["chart_data"] = chart_pts[-180:]
+        #state["chart_data"] = chart_pts[-180:]
+        state["chart_data"] = chart_pts
         last_flow = flow_bars[-1] if flow_bars else {"res": "LIVE FEED", "clr": "#10b981"}
         state["dex_summary"] = {
             "ce_net": fmt_k(tot_ce_dex), "pe_net": fmt_k(tot_pe_dex),
