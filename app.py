@@ -584,7 +584,24 @@ def update_5_strike_chain(idx_name, center_st, s_map):
             })
             state["power_history"] = hist[:5]
 def seed_selected_strike(cfg, pair, now_ist):
+    with lock:
+        state["chart_data"] = []
+        state["ce_ltp"] = float(pair.get("ce_ltp", 0) or 0)
+        state["pe_ltp"] = float(pair.get("pe_ltp", 0) or 0)
+        state["ce_poc"] = state["ce_ltp"]
+        state["pe_poc"] = state["pe_ltp"]
+        state["str_tloc"] = round(state["ce_ltp"] + state["pe_ltp"], 2)
+        for leg in ("ce", "pe"):
+            state[f"{leg}_vp"].clear()
+            state[f"{leg}_last_vol"] = 0
+            for tf_k in ("2m", "5m", "15m", "30m", "60m", "day"):
+                state[f"{leg}_dom"][tf_k].clear()
+                state[f"{leg}_buy_tf"][tf_k].clear()
+                state[f"{leg}_sell_tf"][tf_k].clear()
+
     api = dhan_client["api"]
+    if not api:
+        return
     study_dt = state.get("study_date", "").strip()
     target_date_str = study_dt if study_dt else now_ist.strftime("%Y-%m-%d")
     f_dt = f"{target_date_str} 09:15:00"
@@ -618,8 +635,10 @@ def seed_selected_strike(cfg, pair, now_ist):
     chart_pts = []
 
     max_ce_vol = max_pe_vol = -1.0
-    best_ce_poc = best_pe_poc = 0.0
-    ce_ltp = pe_ltp = 0.0
+    best_ce_poc = float(pair.get("ce_ltp", 0) or 0)
+    best_pe_poc = float(pair.get("pe_ltp", 0) or 0)
+    ce_ltp = best_ce_poc
+    pe_ltp = best_pe_poc
     tot_ce_dex = tot_pe_dex = 0
     s_pv = s_v = 0.0
 
@@ -698,14 +717,15 @@ def seed_selected_strike(cfg, pair, now_ist):
         state["pe_buy_tf"], state["pe_sell_tf"] = pe_buy_tf, pe_sell_tf
         state["max_ce_vol"], state["max_pe_vol"] = max_ce_vol, max_pe_vol
         state["pa"] = pa_res
-        state["chart_data"] = chart_pts
-        last_flow = flow_bars[-1] if flow_bars else {"res": "NO DATA", "clr": "#64748b"}
+        state["chart_data"] = chart_pts[-180:]
+        last_flow = flow_bars[-1] if flow_bars else {"res": "LIVE FEED", "clr": "#10b981"}
         state["dex_summary"] = {
             "ce_net": fmt_k(tot_ce_dex), "pe_net": fmt_k(tot_pe_dex),
             "result": last_flow["res"], "clr": last_flow["clr"],
             "flow_bars": flow_bars[-14:]
         }
         state["last_update"] = f"{flow_bars[-1]['t']}:00 IST (STUDY)" if (study_dt and flow_bars) else datetime.now(IST).strftime("%H:%M:%S IST")
+
 def process_live_tick(pkt, step_sz):
     sec_id = str(pkt.get("security_id", ""))
     if not sec_id:
@@ -842,8 +862,7 @@ def process_live_tick(pkt, step_sz):
 
         state["last_update"] = now_ist.strftime("%H:%M:%S IST (WS LIVE)")
 def poll_worker():
-    active_sub = None
-    feed = None
+    oc_counter = 0
     while True:
         try:
             now_ist = datetime.now(IST)
@@ -853,47 +872,92 @@ def poll_worker():
                 perform_session_reset("Auto 09:12 Reset")
 
             with lock:
+                api = dhan_client["api"]
                 tok = dhan_client["token"]
                 idx = state["index"]
                 cfg = INDEX_CFG[idx]
                 sel = str(state["selected_strike"])
+                exp = state["selected_exp"]
                 s_map = dict(state["strike_map"])
                 study_dt = state.get("study_date", "").strip()
 
-            if not tok or study_dt or sel not in s_map:
+            if not api or not tok or study_dt or sel not in s_map:
                 time.sleep(1.5)
                 continue
 
-            sub_key = (tok, idx, state["selected_exp"], sel)
-            if sub_key != active_sub:
-                if feed:
-                    try:
-                        feed.close_connection()
-                    except Exception:
-                        pass
-                from dhanhq import DhanContext, MarketFeed
-                feed_seg = 2 if idx == "NIFTY" else 8
-                pair = s_map[sel]
-                instruments = [
-                    (0, str(cfg["spot_id"]), 21),
-                    (feed_seg, str(pair["ce_id"]), 21),
-                    (feed_seg, str(pair["pe_id"]), 21),
-                ]
-                feed = MarketFeed(DhanContext(CLIENT_ID, tok), instruments, "v2")
-                active_sub = sub_key
-                with lock:
-                    state["last_update"] = "WS Connected · Live"
-            feed.run_forever()
-            pkt = feed.get_data()
-            if pkt and isinstance(pkt, dict):
-                process_live_tick(pkt, cfg["tick"])
-                update_5_strike_chain(idx, int(sel), s_map)
-        except Exception as e:
-            active_sub = None
-            with lock:
-                state["last_update"] = f"WS Retry ({str(e)[:22]})"
-            time.sleep(2.0)
+            pair = s_map[sel]
+            ce_id = int(pair["ce_id"])
+            pe_id = int(pair["pe_id"])
+            spot_id = int(cfg["spot_id"])
 
+            # Fetch live Quote + Market Depth every 1.5s for Spot, CE, and PE
+            q_resp = api.quote_data(securities={
+                cfg["idx_exch"]: [spot_id],
+                cfg["seg"]: [ce_id, pe_id]
+            })
+            q_data = q_resp.get("data", {}).get("data", {}) if isinstance(q_resp, dict) else {}
+
+            idx_q = q_data.get(cfg["idx_exch"], {}).get(str(spot_id), {})
+            if idx_q and float(idx_q.get("last_price", 0) or 0) > 0:
+                process_live_tick({
+                    "security_id": str(spot_id),
+                    "LTP": float(idx_q.get("last_price", 0))
+                }, cfg["tick"])
+
+            fno_q = q_data.get(cfg["seg"], {})
+            for opt_id in (ce_id, pe_id):
+                oq = fno_q.get(str(opt_id), {})
+                if not oq:
+                    continue
+                depth_raw = oq.get("depth", {})
+                buy_rows = depth_raw.get("buy", []) if isinstance(depth_raw, dict) else []
+                sell_rows = depth_raw.get("sell", []) if isinstance(depth_raw, dict) else []
+                merged_depth = []
+                for idx_d in range(max(len(buy_rows), len(sell_rows))):
+                    b_r = buy_rows[idx_d] if idx_d < len(buy_rows) else {}
+                    s_r = sell_rows[idx_d] if idx_d < len(sell_rows) else {}
+                    merged_depth.append({
+                        "bid_price": b_r.get("price", 0),
+                        "bid_quantity": b_r.get("quantity", 0),
+                        "ask_price": s_r.get("price", 0),
+                        "ask_quantity": s_r.get("quantity", 0),
+                    })
+                process_live_tick({
+                    "security_id": str(opt_id),
+                    "LTP": float(oq.get("last_price", 0) or 0),
+                    "LTQ": int(oq.get("last_quantity", 0) or 0),
+                    "volume": int(oq.get("volume", 0) or 0),
+                    "depth": merged_depth
+                }, cfg["tick"])
+
+            # Refresh 5-Strike Option Chain every ~4.5 seconds
+            oc_counter += 1
+            if oc_counter % 3 == 0 and exp:
+                oc_resp = api.option_chain(
+                    under_security_id=spot_id,
+                    under_exchange_segment=cfg["idx_exch"],
+                    expiry=exp
+                )
+                oc_strikes = oc_resp.get("data", {}).get("data", {}).get("oc", {}) if isinstance(oc_resp, dict) else {}
+                with lock:
+                    for st_k, legs in oc_strikes.items():
+                        try:
+                            sk = str(int(round(float(st_k))))
+                        except Exception:
+                            continue
+                        if sk in state["strike_map"]:
+                            state["strike_map"][sk]["ce_ltp"] = float(legs.get("ce", {}).get("last_price", 0) or 0)
+                            state["strike_map"][sk]["pe_ltp"] = float(legs.get("pe", {}).get("last_price", 0) or 0)
+                    s_map = dict(state["strike_map"])
+
+            update_5_strike_chain(idx, int(sel), s_map)
+            with lock:
+                state["last_update"] = f"{datetime.now(IST).strftime('%H:%M:%S')} IST (LIVE)"
+            time.sleep(1.5)
+        except Exception as e:
+            with lock:
+                state["last_update"] = f"Live Retry ({str(e)[:22]})"
+            time.sleep(2.0)
 @app.route("/")
 def index():
     return render_template_string(HTML_PAGE)
