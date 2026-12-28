@@ -31,7 +31,7 @@ state = {
     "stopped": False,
     "scalp_on": True,
     "scalp_pts": 10.0,
-    "sl_pts_in": 10.0,
+    "sl_pts_in": 20.0,
     "orb_hr": 9,
     "orb_min": 15,
     "orb_period": 15,
@@ -232,8 +232,9 @@ def evaluate_pine_signals(bars, is_sensex, lot_qty):
         ce_hi_45 = max(ce_h_h[max(0, i - 45):i]) if i >= 1 else ch
         pe_hi_45 = max(pe_h_h[max(0, i - 45):i]) if i >= 1 else ph
         can_reenter = (i - last_gamma_ex >= 10)
-        ce_mom = can_reenter and (cc >= ce_hi_45 * 0.96) and (ce_ts > 40) and (pe_ts < -40) and (cc > ce_vw) and (cc > pc)
-        pe_mom = can_reenter and (pc >= pe_hi_45 * 0.96) and (pe_ts > 40) and (ce_ts < -40) and (pc > pe_vw) and (pc > cc)
+
+        ce_mom = can_reenter and (i - last_act >= 12) and (cc >= ce_hi_45 * 0.96) and (ce_ts > 40) and (pe_ts < -40) and (cc > ce_vw) and (cc > pc)
+        pe_mom = can_reenter and (i - last_act >= 12) and (pc >= pe_hi_45 * 0.96) and (pe_ts > 40) and (ce_ts < -40) and (pc > pe_vw) and (pc > cc)
 
         ce_above_mid = (ce_mid == 0) or (cc > ce_mid)
         pe_above_mid = (pe_mid == 0) or (pc > pe_mid)
