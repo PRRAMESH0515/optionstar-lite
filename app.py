@@ -218,8 +218,8 @@ def evaluate_pine_signals(bars, is_sensex, lot_qty):
         ce_mid_trig = orb_ok and ce_mid > 0 and (i - last_act >= 4) and (cl <= ce_mid * 1.015) and (ce_mid < cc <= ce_mid + mid_band) and (cc > co) and (cc > ce_c_h[-2])
         pe_mid_trig = orb_ok and pe_mid > 0 and (i - last_act >= 4) and (pl <= pe_mid * 1.015) and (pe_mid < pc <= pe_mid + mid_band) and (pc > po) and (pc > pe_c_h[-2])
 
-        ce_orb_brk = orb_ok and use_ce_hi > 0 and use_pe_lo > 0 and (cc > use_ce_hi) and (ce_c_h[-2] <= use_ce_hi) and (pc < use_pe_lo * 1.03)
-        pe_orb_brk = orb_ok and use_pe_hi > 0 and use_ce_lo > 0 and (pc > use_pe_hi) and (pe_c_h[-2] <= use_pe_hi) and (cc < use_ce_lo * 1.03)
+        ce_orb_brk = orb_ok and (i - last_act >= 8) and (mins <= orb_end_m + 30) and use_ce_hi > 0 and use_pe_lo > 0 and (cc > use_ce_hi) and (ce_c_h[-2] <= use_ce_hi) and (pc < use_pe_lo * 1.03)
+        pe_orb_brk = orb_ok and (i - last_act >= 8) and (mins <= orb_end_m + 30) and use_pe_hi > 0 and use_ce_lo > 0 and (pc > use_pe_hi) and (pe_c_h[-2] <= use_pe_hi) and (cc < use_ce_lo * 1.03)
 
         ce_z_cross = (ce_ts_h[-2] <= 0 < ce_ts) and (ce_ts > pe_ts)
         pe_z_cross = (pe_ts_h[-2] <= 0 < pe_ts) and (pe_ts > ce_ts)
