@@ -445,10 +445,22 @@ def api_connect():
     tok = (request.json or dict()).get("token", "").strip()
     if not tok:
         return jsonify({"ok": False})
-    dhan_client["token"] = tok
-    dhan_client["api"] = dhanhq(CLIENT_ID, tok)
-    threading.Thread(target=load_chain_and_bars, args=(state["index"],), daemon=True).start()
-    return jsonify({"ok": True})
+    try:
+        try:
+            from dhanhq import DhanContext
+            dhan_client["api"] = dhanhq(DhanContext(CLIENT_ID, tok))
+        except ImportError:
+            dhan_client["api"] = dhanhq(CLIENT_ID, tok)
+        dhan_client["token"] = tok
+        with lock:
+            state["last_update"] = "Token Accepted · Loading Chain..."
+        threading.Thread(target=load_chain_and_bars, args=(state["index"],), daemon=True).start()
+        return jsonify({"ok": True})
+    except Exception as e:
+        with lock:
+            state["last_update"] = f"Connect Err: {str(e)[:35]}"
+        return jsonify({"ok": False, "err": str(e)})
+
 
 @app.route("/api/cfg", methods=["POST"])
 def api_cfg():
