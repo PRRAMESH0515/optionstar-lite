@@ -31,7 +31,7 @@ state = {
     "stopped": False,
     "scalp_on": True,
     "scalp_pts": 10.0,
-    "sl_pts_in": 20.0,
+    "sl_pts_in": 10.0,
     "orb_hr": 9,
     "orb_min": 15,
     "orb_period": 15,
@@ -40,7 +40,7 @@ state = {
     "live_orb": {"date": "", "strike": 0, "win_key": "", "ce_hi": 0.0, "ce_lo": 0.0, "pe_hi": 0.0, "pe_lo": 0.0},
     "nifty_lots": 1,
     "sensex_lots": 1,
-    "max_trades": 5,
+    "max_trades": 25,
     "start_hm": "09:15",
     "last_order_hm": "",
     "strike_trade_count": 0,
@@ -619,6 +619,9 @@ def api_cfg():
             state["scalp_pts"] = max(1.0, float(d["scalp_pts"] or 10.0))
         if "sl_pts_in" in d:
             state["sl_pts_in"] = max(2.0, float(d["sl_pts_in"] or 10.0))
+        if "max_trades" in d:
+            state["max_trades"] = max(1, min(100, int(d["max_trades"] or 25)))
+          
         if "orb_hr" in d:
             state["orb_hr"] = max(9, min(15, int(d["orb_hr"] or 9)))
             state["ce_mid_override"] = 0.0
