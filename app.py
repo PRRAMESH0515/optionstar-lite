@@ -36,6 +36,8 @@ state = {
     "max_trades": 5,
     "start_hm": "",
     "last_order_hm": "",
+    "strike_trade_count": 0,
+    "next_prod": "INTRA",
     "trades_today": 0,
     "live_pos": None,
     "order_logs": list(),
@@ -49,7 +51,7 @@ state = {
     },
     "sig": {
         "status": "⏸ WAIT · NO TRADE", "bg": "#334155", "dir": 0, "trades": 0,
-        "entry": 0.0, "sl": 0.0, "peak": 0.0, "side": "", "time": "--:--",
+        "entry": 0.0, "sl": 0.0, "sl_pts": 0.0, "peak": 0.0, "side": "", "time": "--:--",
         "ce_mid": 0.0, "pe_mid": 0.0, "ce_t50": 0.0, "ce_t100": 0.0,
         "pe_t50": 0.0, "pe_t100": 0.0, "ce_vwap": 0.0, "pe_vwap": 0.0,
         "ce_ts": 0.0, "pe_ts": 0.0, "dstr": 0.0, "pills": list(), "markers": list()
@@ -61,25 +63,26 @@ def log_order(msg):
     state["order_logs"].insert(0, f"[{ts}] {msg}")
     del state["order_logs"][15:]
 
-def place_dhan_mkt(txn, sec_id, qty, exch_str, label):
+def place_dhan_mkt(txn, sec_id, qty, exch_str, prod_mode, label):
     api = dhan_client["api"]
     if not api:
         return False
     try:
         seg_val = api.NSE_FNO if exch_str == "NSE" else api.BSE_FNO
+        prod_val = api.INTRA if prod_mode == "INTRA" else api.MARGIN
         resp = api.place_order(
             security_id=str(sec_id),
             exchange_segment=seg_val,
             transaction_type=api.BUY if txn == "B" else api.SELL,
             quantity=int(qty),
             order_type=api.MARKET,
-            product_type=api.INTRA,
+            product_type=prod_val,
             price=0,
             validity=api.DAY
         )
         ok = isinstance(resp, dict) and str(resp.get("status", "")).lower() == "success"
         rem = resp.get("remarks", resp.get("data", resp)) if isinstance(resp, dict) else resp
-        log_order(f"{label} ({txn} {qty}) -> {'OK' if ok else str(rem)[:60]}")
+        log_order(f"{label} [{prod_mode}] ({txn} {qty}) -> {'OK' if ok else str(rem)[:55]}")
         return ok
     except Exception as e:
         log_order(f"ERR {label}: {str(e)[:55]}")
@@ -106,6 +109,7 @@ def evaluate_pine_signals(bars, is_sensex, lot_qty):
     alpha = 2.0 / 5.0
 
     ce_orb_hi = ce_orb_lo = pe_orb_hi = pe_orb_lo = 0.0
+    ce_orb_pv = ce_orb_v = pe_orb_pv = pe_orb_v = 0.0
     ce_c_h, pe_c_h, ce_ts_h, pe_ts_h, ce_vel_h, pe_vel_h = list(), list(), list(), list(), list(), list()
 
     active_dir = 0
@@ -120,6 +124,7 @@ def evaluate_pine_signals(bars, is_sensex, lot_qty):
     markers = list()
     closed_trades = list()
     dstr_val = 0.0
+    last_idx = len(bars) - 1
 
     for i, b in enumerate(bars):
         ts = b["t"]
@@ -127,8 +132,9 @@ def evaluate_pine_signals(bars, is_sensex, lot_qty):
         mins = hr * 60 + mn
         in_orb = (9 * 60 + 15) <= mins < (9 * 60 + 20)
         orb_ok = mins >= (9 * 60 + 20)
-        sess_ok = (max(9 * 60 + 20, st_mins) <= mins <= (15 * 60 + 14))
-        eod_exit = (mins >= max(15 * 60 + 15, st_mins))
+        sess_ok = (9 * 60 + 20) <= mins <= (15 * 60 + 14)
+        eod_exit = mins >= (15 * 60 + 15)
+        is_confirmed_bar = (i < last_idx)
 
         co, ch, cl, cc, cv = b["co"], b["ch"], b["cl"], b["cc"], max(b["cv"], 1.0)
         po, ph, pl, pc, pv = b["po"], b["ph"], b["pl"], b["pc"], max(b["pv"], 1.0)
@@ -138,9 +144,13 @@ def evaluate_pine_signals(bars, is_sensex, lot_qty):
             ce_orb_lo = cl if ce_orb_lo == 0 else min(ce_orb_lo, cl)
             pe_orb_hi = ph if pe_orb_hi == 0 else max(pe_orb_hi, ph)
             pe_orb_lo = pl if pe_orb_lo == 0 else min(pe_orb_lo, pl)
+            ce_orb_pv += ((ch + cl + cc) / 3.0) * cv
+            ce_orb_v  += cv
+            pe_orb_pv += ((ph + pl + pc) / 3.0) * pv
+            pe_orb_v  += pv
 
-        ce_mid = round((ce_orb_hi + ce_orb_lo) / 2.0, 2) if ce_orb_hi > 0 else 0.0
-        pe_mid = round((pe_orb_hi + pe_orb_lo) / 2.0, 2) if pe_orb_hi > 0 else 0.0
+        ce_mid = round(ce_orb_pv / ce_orb_v, 2) if ce_orb_v > 0 else 0.0
+        pe_mid = round(pe_orb_pv / pe_orb_v, 2) if pe_orb_v > 0 else 0.0
         ce_rng = max(ce_orb_hi - ce_orb_lo, 1.0) if ce_orb_hi > 0 else 0.0
         pe_rng = max(pe_orb_hi - pe_orb_lo, 1.0) if pe_orb_hi > 0 else 0.0
         ce_t50  = round(ce_orb_hi + 0.50 * ce_rng, 2) if ce_orb_hi > 0 else 0.0
@@ -176,96 +186,103 @@ def evaluate_pine_signals(bars, is_sensex, lot_qty):
         if i == 0 or not orb_ok:
             continue
 
-        ce_mid_trig = ce_mid > 0 and (i - last_act >= 3) and (cl <= ce_mid * 1.015 or ce_c_h[-2] <= ce_mid) and (ce_mid < cc <= ce_mid + mid_band) and (cc > co) and (ce_ts > ce_ts_h[-2])
-        pe_mid_trig = pe_mid > 0 and (i - last_act >= 3) and (pl <= pe_mid * 1.015 or pe_c_h[-2] <= pe_mid) and (pe_mid < pc <= pe_mid + mid_band) and (pc > po) and (pe_ts > pe_ts_h[-2])
+        # Confirmed Candle Entries Only (Eliminates Intrabar False Triggers)
+        ce_mid_trig = ce_mid > 0 and (i - last_act >= 4) and (cl <= ce_mid * 1.015 or ce_c_h[-2] <= ce_mid) and (ce_mid < cc <= ce_mid + mid_band) and (cc > co) and (ce_ts > ce_ts_h[-2])
+        pe_mid_trig = pe_mid > 0 and (i - last_act >= 4) and (pl <= pe_mid * 1.015 or pe_c_h[-2] <= pe_mid) and (pe_mid < pc <= pe_mid + mid_band) and (pc > po) and (pe_ts > pe_ts_h[-2])
 
-        ce_orb_brk = ce_orb_hi > 0 and cc > ce_orb_hi and ce_c_h[-2] <= ce_orb_hi and (cc - co <= max_chase)
-        pe_orb_brk = pe_orb_hi > 0 and pc > pe_orb_hi and pe_c_h[-2] <= pe_orb_hi and (pc - po <= max_chase)
+        ce_orb_brk = (mins <= 11 * 60) and ce_orb_hi > 0 and cc > ce_orb_hi and ce_c_h[-2] <= ce_orb_hi and (cc - co <= max_chase)
+        pe_orb_brk = (mins <= 11 * 60) and pe_orb_hi > 0 and pc > pe_orb_hi and pe_c_h[-2] <= pe_orb_hi and (pc - po <= max_chase)
 
-        ce_z_cross = (ce_ts_h[-2] <= 0 < ce_ts) and (ce_ts > pe_ts) and (cc > ce_mid) and (cc - co <= max_chase)
-        pe_z_cross = (pe_ts_h[-2] <= 0 < pe_ts) and (pe_ts > ce_ts) and (pc > pe_mid) and (pc - po <= max_chase)
+        ce_z_cross = (i - last_act >= 4) and (ce_ts_h[-2] <= 0 < ce_ts) and (ce_ts > pe_ts) and (cc > ce_mid) and (cc - co <= max_chase)
+        pe_z_cross = (i - last_act >= 4) and (pe_ts_h[-2] <= 0 < pe_ts) and (pe_ts > ce_ts) and (pc > pe_mid) and (pc - po <= max_chase)
 
-        if sess_ok and active_dir == 0 and trades_cnt < state["max_trades"]:
+        if is_confirmed_bar and sess_ok and active_dir == 0 and trades_cnt < state["max_trades"]:
             if cc > co and cc > ce_c_h[-2] and (ce_mid_trig or ce_orb_brk or ce_z_cross):
                 raw_sl = (ce_mid - min_buf) if ce_mid_trig else min(min(ce_c_h[max(0, i-5):i+1]), cc - min_buf)
                 sl_px = round(max(cc - max_cap, raw_sl), 2)
                 active_dir = 1; trades_cnt += 1; last_act = i; entry_px = cc; peak_px = cc; entry_t = ts; side = "CALL"; is_strong = False; t50_trailed = False
                 tag = "🎯 MID CALL" if ce_mid_trig else ("🚀 ORB CALL" if ce_orb_brk else "▲ BUY CALL")
-                pills.append({"t": ts, "txt": f"{tag} ₹{cc:.2f} | SL ₹{sl_px:.2f}", "clr": "#10b981"})
-                markers.append({"idx": i, "px": cc, "lbl": f"▲ CE {cc:.0f}", "clr": "#10b981", "above": False})
+                pills.append({"t": ts, "txt": f"{tag} ₹{cc:.2f} | SL ₹{sl_px:.2f} ({round(sl_px-cc,1):+.1f}p)", "clr": "#10b981"})
+                markers.append({"idx": i, "px": cc, "lbl": f"▲ CE {cc:.0f}", "clr": "#10b981", "above": False, "entry": cc, "sl": sl_px, "t": ts})
             elif pc > po and pc > pe_c_h[-2] and (pe_mid_trig or pe_orb_brk or pe_z_cross):
                 raw_sl = (pe_mid - min_buf) if pe_mid_trig else min(min(pe_c_h[max(0, i-5):i+1]), pc - min_buf)
                 sl_px = round(max(pc - max_cap, raw_sl), 2)
                 active_dir = -1; trades_cnt += 1; last_act = i; entry_px = pc; peak_px = pc; entry_t = ts; side = "PUT"; is_strong = False; t50_trailed = False
                 tag = "🎯 MID PUT" if pe_mid_trig else ("🚀 ORB PUT" if pe_orb_brk else "▼ BUY PUT")
-                pills.append({"t": ts, "txt": f"{tag} ₹{pc:.2f} | SL ₹{sl_px:.2f}", "clr": "#ef4444"})
-                markers.append({"idx": i, "px": pc, "lbl": f"▼ PE {pc:.0f}", "clr": "#ef4444", "above": False})
+                pills.append({"t": ts, "txt": f"{tag} ₹{pc:.2f} | SL ₹{sl_px:.2f} ({round(sl_px-pc,1):+.1f}p)", "clr": "#ef4444"})
+                markers.append({"idx": i, "px": pc, "lbl": f"▼ PE {pc:.0f}", "clr": "#ef4444", "above": False, "entry": pc, "sl": sl_px, "t": ts})
         if active_dir == 1:
             peak_px = max(peak_px, ch)
+            bars_held = i - last_act
             if scalp_mode:
                 if peak_px >= entry_px + (user_scalp * 0.6):
                     sl_px = round(max(sl_px, entry_px + lock_cush), 2)
                 scalp_hit = (ch >= entry_px + user_scalp)
-                sl_hit = (cl <= sl_px) and (i - last_act >= 1)
+                sl_hit = (cl <= sl_px) and (bars_held >= 2)
                 if eod_exit or scalp_hit or sl_hit:
-                    ex_px = round(entry_px + user_scalp, 2) if scalp_hit else cc
+                    ex_px = round(entry_px + user_scalp, 2) if scalp_hit else (sl_px if sl_hit else cc)
                     ex_tag = "⏰ 3:15 EXIT" if eod_exit else (f"💰 +{user_scalp:g} PT SCALP" if scalp_hit else "🛑 SL EXIT")
                     pts = round(ex_px - entry_px, 2)
-                    closed_trades.append({"in_t": entry_t, "out_t": ts, "side": "CALL", "in_px": entry_px, "out_px": ex_px, "pts": pts, "rs": round(pts * lot_qty, 0), "tag": ex_tag})
+                    if mins >= st_mins:
+                        closed_trades.append({"in_t": entry_t, "out_t": ts, "side": "CALL", "in_px": entry_px, "out_px": ex_px, "pts": pts, "rs": round(pts * lot_qty, 0), "tag": ex_tag})
                     pills.append({"t": ts, "txt": f"{ex_tag} @ ₹{ex_px:.2f} ({pts:+.1f})", "clr": "#16a34a" if pts >= 0 else "#dc2626"})
-                    markers.append({"idx": i, "px": ex_px, "lbl": f"✖ {pts:+.0f}", "clr": "#eab308", "above": True})
+                    markers.append({"idx": i, "px": ex_px, "lbl": f"✖ {pts:+.0f}", "clr": "#eab308", "above": True, "entry": entry_px, "sl": sl_px, "t": ts})
                     active_dir = 0; last_act = i
             else:
                 if ce_t50 > 0 and ce_orb_hi > 0 and ch >= ce_t50 and not t50_trailed:
                     t50_trailed = True
                     sl_px = round(max(sl_px, ce_orb_hi), 2)
-                if sum(1 for v in ce_vel_h[-3:] if v > vel_thr) >= 2 and not is_strong and (i - last_act >= 2):
+                if sum(1 for v in ce_vel_h[-3:] if v > vel_thr) >= 2 and not is_strong and (bars_held >= 2):
                     is_strong = True
                     pills.append({"t": ts, "txt": f"🔥 STRONG CALL @ ₹{cc:.2f}", "clr": "#a855f7"})
                 hit_100 = (ce_t100 > 0 and ch >= ce_t100)
-                sl_hit = (cl <= sl_px) and (i - last_act >= 1)
-                vw_brk = (i - last_act >= 5) and (not is_strong) and (ce_ts < 0 and cc < ce_vw * 0.97)
+                sl_hit = (cl <= sl_px) and (bars_held >= 2)
+                vw_brk = (bars_held >= 5) and (not is_strong) and (ce_ts < 0 and cc < ce_vw * 0.97)
                 if eod_exit or hit_100 or sl_hit or vw_brk:
-                    ex_px = ce_t100 if hit_100 else cc
+                    ex_px = ce_t100 if hit_100 else (sl_px if sl_hit else cc)
                     ex_tag = "⏰ 3:15 EXIT" if eod_exit else ("🎯 100% TARGET" if hit_100 else ("💰 50% TRAIL SL" if (sl_hit and t50_trailed) else ("🛑 SL EXIT" if sl_hit else "✖ VWAP EXIT")))
                     pts = round(ex_px - entry_px, 2)
-                    closed_trades.append({"in_t": entry_t, "out_t": ts, "side": "CALL", "in_px": entry_px, "out_px": ex_px, "pts": pts, "rs": round(pts * lot_qty, 0), "tag": ex_tag})
+                    if mins >= st_mins:
+                        closed_trades.append({"in_t": entry_t, "out_t": ts, "side": "CALL", "in_px": entry_px, "out_px": ex_px, "pts": pts, "rs": round(pts * lot_qty, 0), "tag": ex_tag})
                     pills.append({"t": ts, "txt": f"{ex_tag} @ ₹{ex_px:.2f} ({pts:+.1f})", "clr": "#16a34a" if pts >= 0 else "#dc2626"})
-                    markers.append({"idx": i, "px": ex_px, "lbl": f"✖ {pts:+.0f}", "clr": "#eab308", "above": True})
+                    markers.append({"idx": i, "px": ex_px, "lbl": f"✖ {pts:+.0f}", "clr": "#eab308", "above": True, "entry": entry_px, "sl": sl_px, "t": ts})
                     active_dir = 0; is_strong = False; last_act = i
 
         elif active_dir == -1:
             peak_px = max(peak_px, ph)
+            bars_held = i - last_act
             if scalp_mode:
                 if peak_px >= entry_px + (user_scalp * 0.6):
                     sl_px = round(max(sl_px, entry_px + lock_cush), 2)
                 scalp_hit = (ph >= entry_px + user_scalp)
-                sl_hit = (pl <= sl_px) and (i - last_act >= 1)
+                sl_hit = (pl <= sl_px) and (bars_held >= 2)
                 if eod_exit or scalp_hit or sl_hit:
-                    ex_px = round(entry_px + user_scalp, 2) if scalp_hit else pc
+                    ex_px = round(entry_px + user_scalp, 2) if scalp_hit else (sl_px if sl_hit else pc)
                     ex_tag = "⏰ 3:15 EXIT" if eod_exit else (f"💰 +{user_scalp:g} PT SCALP" if scalp_hit else "🛑 SL EXIT")
                     pts = round(ex_px - entry_px, 2)
-                    closed_trades.append({"in_t": entry_t, "out_t": ts, "side": "PUT", "in_px": entry_px, "out_px": ex_px, "pts": pts, "rs": round(pts * lot_qty, 0), "tag": ex_tag})
+                    if mins >= st_mins:
+                        closed_trades.append({"in_t": entry_t, "out_t": ts, "side": "PUT", "in_px": entry_px, "out_px": ex_px, "pts": pts, "rs": round(pts * lot_qty, 0), "tag": ex_tag})
                     pills.append({"t": ts, "txt": f"{ex_tag} @ ₹{ex_px:.2f} ({pts:+.1f})", "clr": "#16a34a" if pts >= 0 else "#dc2626"})
-                    markers.append({"idx": i, "px": ex_px, "lbl": f"✖ {pts:+.0f}", "clr": "#eab308", "above": True})
+                    markers.append({"idx": i, "px": ex_px, "lbl": f"✖ {pts:+.0f}", "clr": "#eab308", "above": True, "entry": entry_px, "sl": sl_px, "t": ts})
                     active_dir = 0; last_act = i
             else:
                 if pe_t50 > 0 and pe_orb_hi > 0 and ph >= pe_t50 and not t50_trailed:
                     t50_trailed = True
                     sl_px = round(max(sl_px, pe_orb_hi), 2)
-                if sum(1 for v in pe_vel_h[-3:] if v > vel_thr) >= 2 and not is_strong and (i - last_act >= 2):
+                if sum(1 for v in pe_vel_h[-3:] if v > vel_thr) >= 2 and not is_strong and (bars_held >= 2):
                     is_strong = True
                     pills.append({"t": ts, "txt": f"🔥 STRONG PUT @ ₹{pc:.2f}", "clr": "#a855f7"})
                 hit_100 = (pe_t100 > 0 and ph >= pe_t100)
-                sl_hit = (pl <= sl_px) and (i - last_act >= 1)
-                vw_brk = (i - last_act >= 5) and (not is_strong) and (pe_ts < 0 and pc < pe_vw * 0.97)
+                sl_hit = (pl <= sl_px) and (bars_held >= 2)
+                vw_brk = (bars_held >= 5) and (not is_strong) and (pe_ts < 0 and pc < pe_vw * 0.97)
                 if eod_exit or hit_100 or sl_hit or vw_brk:
-                    ex_px = pe_t100 if hit_100 else pc
+                    ex_px = pe_t100 if hit_100 else (sl_px if sl_hit else pc)
                     ex_tag = "⏰ 3:15 EXIT" if eod_exit else ("🎯 100% TARGET" if hit_100 else ("💰 50% TRAIL SL" if (sl_hit and t50_trailed) else ("🛑 SL EXIT" if sl_hit else "✖ VWAP EXIT")))
                     pts = round(ex_px - entry_px, 2)
-                    closed_trades.append({"in_t": entry_t, "out_t": ts, "side": "PUT", "in_px": entry_px, "out_px": ex_px, "pts": pts, "rs": round(pts * lot_qty, 0), "tag": ex_tag})
+                    if mins >= st_mins:
+                        closed_trades.append({"in_t": entry_t, "out_t": ts, "side": "PUT", "in_px": entry_px, "out_px": ex_px, "pts": pts, "rs": round(pts * lot_qty, 0), "tag": ex_tag})
                     pills.append({"t": ts, "txt": f"{ex_tag} @ ₹{ex_px:.2f} ({pts:+.1f})", "clr": "#16a34a" if pts >= 0 else "#dc2626"})
-                    markers.append({"idx": i, "px": ex_px, "lbl": f"✖ {pts:+.0f}", "clr": "#eab308", "above": True})
+                    markers.append({"idx": i, "px": ex_px, "lbl": f"✖ {pts:+.0f}", "clr": "#eab308", "above": True, "entry": entry_px, "sl": sl_px, "t": ts})
                     active_dir = 0; is_strong = False; last_act = i
 
     last_b = bars[-1]
@@ -273,13 +290,14 @@ def evaluate_pine_signals(bars, is_sensex, lot_qty):
     pe_pre = (active_dir == 0 and pe_mid > 0 and (pe_mid - pre_band <= last_b["pc"] <= pe_mid) and len(pe_ts_h) >= 2 and pe_ts > pe_ts_h[-2] and last_b["pc"] > last_b["po"])
 
     open_pts = 0.0
+    sl_diff_pts = round(sl_px - entry_px, 1) if active_dir != 0 else 0.0
     if active_dir == 1:
         open_pts = round(last_b["cc"] - entry_px, 2)
-        st_txt = f"✅ BUY CALL @ ₹{entry_px:.2f} ({open_pts:+.1f} pts) | SL ₹{sl_px:.2f}"
+        st_txt = f"✅ BUY CALL @ ₹{entry_px:.2f} ({open_pts:+.1f}p) | SL ₹{sl_px:.2f} ({sl_diff_pts:+.1f}p)"
         st_bg = "#7e22ce" if is_strong else "#059669"
     elif active_dir == -1:
         open_pts = round(last_b["pc"] - entry_px, 2)
-        st_txt = f"✅ BUY PUT @ ₹{entry_px:.2f} ({open_pts:+.1f} pts) | SL ₹{sl_px:.2f}"
+        st_txt = f"✅ BUY PUT @ ₹{entry_px:.2f} ({open_pts:+.1f}p) | SL ₹{sl_px:.2f} ({sl_diff_pts:+.1f}p)"
         st_bg = "#7e22ce" if is_strong else "#dc2626"
     elif ce_pre:
         st_txt = f"⚡ GET READY CALL · Near 5m ORB Mid ₹{ce_mid:.2f}"
@@ -306,8 +324,8 @@ def evaluate_pine_signals(bars, is_sensex, lot_qty):
 
     sig_obj = {
         "status": st_txt, "bg": st_bg, "dir": active_dir, "trades": trades_cnt,
-        "entry": round(entry_px, 2), "sl": round(sl_px, 2), "peak": round(peak_px, 2),
-        "side": side, "time": entry_t,
+        "entry": round(entry_px, 2), "sl": round(sl_px, 2), "sl_pts": sl_diff_pts,
+        "peak": round(peak_px, 2), "side": side, "time": entry_t,
         "ce_mid": ce_mid, "pe_mid": pe_mid,
         "ce_t50": ce_t50, "ce_t100": ce_t100, "pe_t50": pe_t50, "pe_t100": pe_t100,
         "ce_vwap": round(ce_vw, 2), "pe_vwap": round(pe_vw, 2),
@@ -315,7 +333,7 @@ def evaluate_pine_signals(bars, is_sensex, lot_qty):
         "dstr": round(dstr_val, 1), "pills": list(reversed(pills)), "markers": markers
     }
     return sig_obj, pnl_obj
-def load_chain_and_bars(idx_name, req_exp="", req_strike=0):
+def load_chain_and_bars(idx_name, req_exp="", req_strike=0, reset_rotation=True):
     api = dhan_client["api"]
     if not api:
         return
@@ -363,6 +381,9 @@ def load_chain_and_bars(idx_name, req_exp="", req_strike=0):
             state["strike_map"] = s_map
             state["selected_strike"] = sel_st
             state["start_hm"] = now_ist.strftime("%H:%M")
+            if reset_rotation:
+                state["strike_trade_count"] = 0
+                state["next_prod"] = "INTRA"
 
         refresh_bars_and_signals()
     except Exception as e:
@@ -434,22 +455,41 @@ def refresh_bars_and_signals():
         state["last_update"] = now_ist.strftime("%H:%M:%S IST (LIVE)")
         auto_on = state["auto_trade"]
         pos = state["live_pos"]
+        st_cnt = state["strike_trade_count"]
+        cur_prod = state["next_prod"]
 
     if auto_on and not state["stopped"]:
         want_dir = sig["dir"]
         if pos and (want_dir == 0 or (want_dir == 1 and pos["side"] == "PUT") or (want_dir == -1 and pos["side"] == "CALL")):
-            if place_dhan_mkt("S", pos["sec_id"], pos["qty"], cfg["exch_str"], f"EXIT {pos['side']}"):
+            if place_dhan_mkt("S", pos["sec_id"], pos["qty"], cfg["exch_str"], pos["prod"], f"EXIT {pos['side']}"):
                 with lock:
                     state["live_pos"] = None
                     pos = None
-        if not pos and want_dir in (1, -1) and state.get("last_order_hm") != cur_hm:
+                    state["strike_trade_count"] += 1
+                    st_cnt = state["strike_trade_count"]
+                    if st_cnt == 1:
+                        state["next_prod"] = "MARGIN"
+                        log_order(f"🔄 NEXT ORDER ON {sel} -> NORMAL (MARGIN)")
+                    elif st_cnt >= 2:
+                        # Auto-shift 1 step ITM based on live ATM to protect booked profits
+                        live_atm = int(round(sp_live / cfg["step"]) * cfg["step"])
+                        itm_st = (live_atm - cfg["step"]) if want_dir == 1 else (live_atm + cfg["step"])
+                        if str(itm_st) in s_map and itm_st != int(sel):
+                            state["selected_strike"] = itm_st
+                            state["strike_trade_count"] = 0
+                            state["next_prod"] = "INTRA"
+                            log_order(f"🛡️ 2 TRADES DONE ON {sel} -> SHIFTING TO ITM {itm_st} (INTRA)")
+
+        prev_hm = bars[-2]["t"] if len(bars) >= 2 else cur_hm
+        if not pos and want_dir in (1, -1) and sig["time"] in (cur_hm, prev_hm) and state.get("last_order_hm") != sig["time"]:
             side_s = "CALL" if want_dir == 1 else "PUT"
             sec_s = str(pair["ce_id"] if want_dir == 1 else pair["pe_id"])
             with lock:
-                state["last_order_hm"] = cur_hm
-            if place_dhan_mkt("B", sec_s, lot_qty, cfg["exch_str"], f"BUY {side_s}"):
+                state["last_order_hm"] = sig["time"]
+                prod_use = state["next_prod"]
+            if place_dhan_mkt("B", sec_s, lot_qty, cfg["exch_str"], prod_use, f"BUY {side_s} ({sel})"):
                 with lock:
-                    state["live_pos"] = {"side": side_s, "sec_id": sec_s, "qty": lot_qty, "entry": ce_live if want_dir == 1 else pe_live}
+                    state["live_pos"] = {"side": side_s, "sec_id": sec_s, "qty": lot_qty, "prod": prod_use, "entry": ce_live if want_dir == 1 else pe_live}
 
 def worker():
     while True:
@@ -501,7 +541,7 @@ def api_cfg():
         if "sensex_lots" in d:
             state["sensex_lots"] = max(1, int(d["sensex_lots"] or 1))
     if any(k in d for k in ("index", "exp", "strike")):
-        threading.Thread(target=load_chain_and_bars, args=(d.get("index", state["index"]), d.get("exp", ""), int(d.get("strike", 0))), daemon=True).start()
+        threading.Thread(target=load_chain_and_bars, args=(d.get("index", state["index"]), d.get("exp", ""), int(d.get("strike", 0)), True), daemon=True).start()
     elif dhan_client["api"]:
         threading.Thread(target=refresh_bars_and_signals, daemon=True).start()
     return jsonify({"ok": True})
@@ -511,11 +551,11 @@ def api_reset():
     with lock:
         state["start_hm"] = datetime.now(IST).strftime("%H:%M")
         state["trades_today"] = 0
+        state["strike_trade_count"] = 0
+        state["next_prod"] = "INTRA"
         state["stopped"] = False
         state["pnl"] = {"net_pts": 0.0, "net_rs": 0.0, "wins": 0, "losses": 0, "open_pts": 0.0, "open_rs": 0.0, "history": list()}
-        state["sig"]["pills"] = list()
-        state["sig"]["markers"] = list()
-        log_order(f"🔄 SESSION RESET @ {state['start_hm']} IST")
+        log_order(f"🔄 P&L & INTRA/NORMAL ROTATION RESET @ {state['start_hm']} IST")
     if dhan_client["api"]:
         threading.Thread(target=refresh_bars_and_signals, daemon=True).start()
     return jsonify({"ok": True})
@@ -528,7 +568,7 @@ def api_stop():
         pos = state["live_pos"]
         exch_str = INDEX_CFG[state["index"]]["exch_str"]
     if pos:
-        place_dhan_mkt("S", pos["sec_id"], pos["qty"], exch_str, f"🛑 EMERGENCY EXIT {pos['side']}")
+        place_dhan_mkt("S", pos["sec_id"], pos["qty"], exch_str, pos["prod"], f"🛑 EMERGENCY EXIT {pos['side']}")
         with lock:
             state["live_pos"] = None
     log_order("🛑 STOP ALL TRIGGERED · LIVE OFF & POSITIONS CLOSED")
@@ -538,45 +578,56 @@ def api_stop():
 def api_state():
     with lock:
         return jsonify(state)
-
 HTML = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <title>⚡ OpenTime Mobile Scalp</title>
 <style>
+  :root { --bg:#0b1120; --card:#111827; --bar:#1e293b; --txt:#f8fafc; --sub:#94a3b8; --bdr:#1f2937; }
   * { box-sizing:border-box; }
-  body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:#0b1120; color:#f8fafc; padding-bottom:24px; }
-  .bar { display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding:8px 10px; background:#111827; border-bottom:1px solid #1f2937; }
-  input,select,button { padding:7px 8px; border-radius:6px; border:1px solid #334155; background:#1e293b; color:#fff; font-weight:700; font-size:12px; }
-  input:disabled { opacity:0.35; cursor:not-allowed; background:#0f172a; }
-  button { cursor:pointer; background:#2563eb; border:none; }
-  .mode-strip { padding:7px 12px; font-size:12px; font-weight:800; display:flex; justify-content:space-between; align-items:center; letter-spacing:0.3px; }
-  .banner { margin:8px 10px; padding:12px 14px; border-radius:8px; font-size:15px; font-weight:800; display:flex; flex-wrap:wrap; gap:6px; justify-content:space-between; align-items:center; }
+  body { margin:0; font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--txt); padding-bottom:24px; transition:background 0.2s,color 0.2s; }
+  .bar { display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding:8px 10px; background:var(--card); border-bottom:1px solid var(--bdr); }
+  input,select,button { padding:7px 8px; border-radius:6px; border:1px solid #334155; background:var(--bar); color:var(--txt); font-weight:700; font-size:12px; }
+  input[type="color"] { padding:2px; width:30px; height:30px; cursor:pointer; }
+  input:disabled { opacity:0.35; cursor:not-allowed; }
+  button { cursor:pointer; background:#2563eb; border:none; color:#fff; }
+  .mode-strip { padding:7px 12px; font-size:12px; font-weight:800; display:flex; justify-content:space-between; align-items:center; }
+  .banner { margin:8px 10px; padding:12px 14px; border-radius:8px; font-size:15px; font-weight:800; color:#fff; display:flex; flex-wrap:wrap; gap:6px; justify-content:space-between; align-items:center; }
   .grid { display:grid; grid-template-columns:repeat(2,1fr); gap:8px; padding:0 10px 8px; }
-  @media(min-width:768px){ .grid { grid-template-columns:repeat(4,1fr); } }
-  .kpi { background:#111827; border:1px solid #1f2937; border-radius:8px; padding:8px 10px; }
-  .kpi span { font-size:10px; color:#94a3b8; display:block; text-transform:uppercase; } .kpi b { font-size:15px; }
-  .box { margin:0 10px 8px; background:#111827; border:1px solid #1f2937; border-radius:8px; padding:8px; }
+  @media(min-width:768px){ .grid { grid-template-columns:repeat(5,1fr); } }
+  .kpi { background:var(--card); border:1px solid var(--bdr); border-radius:8px; padding:8px 10px; }
+  .kpi span { font-size:10px; color:var(--sub); display:block; text-transform:uppercase; } .kpi b { font-size:14px; }
+  .box { margin:0 10px 8px; background:var(--card); border:1px solid var(--bdr); border-radius:8px; padding:8px; position:relative; }
   .pill { display:inline-block; padding:4px 8px; border-radius:5px; font-size:11px; font-weight:700; margin:2px; color:#fff; }
   table { width:100%; border-collapse:collapse; font-size:11px; margin-top:4px; }
-  th,td { padding:5px 4px; border-bottom:1px solid #1f2937; text-align:left; }
-  th { color:#94a3b8; font-size:10px; }
+  th,td { padding:5px 4px; border-bottom:1px solid var(--bdr); text-align:left; }
+  th { color:var(--sub); font-size:10px; }
+  #tip { position:fixed; display:none; pointer-events:none; background:rgba(15,23,42,0.95); color:#f8fafc; border:1px solid #38bdf8; border-radius:7px; padding:7px 10px; font-size:11px; line-height:1.45; z-index:999; box-shadow:0 6px 18px rgba(0,0,0,0.45); }
 </style></head><body>
+<div id="tip"></div>
 <div id="modeStrip" class="mode-strip" style="background:#1e3a8a;color:#dbeafe">
   <span id="modeLabel">📝 PAPER TRADE MODE · SIMULATED P&L ONLY (NO REAL ORDERS)</span>
   <span id="upd" style="font-size:10px"></span>
 </div>
 <div class="bar">
   <b>⚡ OpenTime</b>
-  <input id="tok" type="password" placeholder="Dhan Token" style="width:120px">
+  <input id="tok" type="password" placeholder="Dhan Token" style="width:110px">
   <button onclick="conn()">Connect</button>
   <select id="idx" onchange="upd()"><option>NIFTY</option><option>SENSEX</option></select>
   <select id="exp" onchange="upd()"></select>
   <select id="st" onchange="upd()"></select>
+  <span id="rotBadge" style="background:#0f766e;color:#fff;padding:4px 7px;border-radius:5px;font-size:11px;font-weight:800">NEXT: INTRA (0/2)</span>
+  <select id="themeSel" onchange="setTheme(this.value)" title="Theme">
+    <option value="slate">🌑 Slate</option>
+    <option value="oled">🖤 OLED Black</option>
+    <option value="light">☀️ Light</option>
+    <option value="navy">🌊 Ocean Blue</option>
+  </select>
+  <input id="bgPick" type="color" value="#0b1120" title="Custom Background Color" onchange="setCustomBg(this.value)">
 </div>
-<div class="bar" style="background:#0f172a">
+<div class="bar">
   <button id="scalpBtn" onclick="toggleScalp()" style="background:#059669">🎯 SCALP: ON</button>
-  <span>Pts:</span><input id="sPts" type="number" value="10" min="1" step="1" style="width:46px" onchange="saveParams()">
-  <span>N-Lot:</span><input id="nLots" type="number" value="1" min="1" style="width:44px" onchange="saveParams()">
-  <span>S-Lot:</span><input id="sLots" type="number" value="1" min="1" style="width:44px" disabled onchange="saveParams()">
+  <span>Pts:</span><input id="sPts" type="number" value="10" min="1" step="1" style="width:44px" onchange="saveParams()">
+  <span>N-Lot:</span><input id="nLots" type="number" value="1" min="1" style="width:42px" onchange="saveParams()">
+  <span>S-Lot:</span><input id="sLots" type="number" value="1" min="1" style="width:42px" disabled onchange="saveParams()">
   <button id="autoBtn" onclick="toggleAuto()" style="background:#334155">📝 PAPER (GO LIVE)</button>
   <button onclick="resetLive()" style="background:#475569">🔄 Reset</button>
   <button onclick="stopAll()" style="background:#dc2626">🛑 STOP</button>
@@ -586,14 +637,39 @@ HTML = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport"
 <div class="grid">
   <div class="kpi"><span id="pnlTitle">PAPER NET P&L (PTS / ₹)</span><b id="pnlKpi" style="color:#10b981">0.0 pts (₹0)</b></div>
   <div class="kpi"><span>WIN / LOSS · OPEN P&L</span><b id="wlKpi">0W / 0L · ₹0</b></div>
+  <div class="kpi"><span>ACTIVE ENTRY / SL (RISK PTS)</span><b id="slKpi" style="color:#f59e0b">NONE</b></div>
   <div class="kpi"><span>CALL LTP / 5m ORB MID</span><b id="ceKpi" style="color:#10b981">0.00 / 0.00</b></div>
   <div class="kpi"><span>PUT LTP / 5m ORB MID</span><b id="peKpi" style="color:#ef4444">0.00 / 0.00</b></div>
 </div>
 <div class="box" style="overflow-x:auto" id="scrollWrap"><canvas id="cv" height="260"></canvas></div>
-<div class="box"><b style="font-size:11px;color:#94a3b8" id="ledgerTitle">PAPER TRADES & P&L LEDGER:</b><table><thead><tr><th>Time</th><th>Side</th><th>In → Out</th><th>Pts</th><th>P&L (₹)</th><th>Exit Reason</th></tr></thead><tbody id="pnlBody"></tbody></table></div>
-<div class="box"><div id="pills"></div><div id="logs" style="font-size:11px;color:#94a3b8;margin-top:6px;max-height:85px;overflow-y:auto"></div></div>
+<div class="box"><b style="font-size:11px;color:var(--sub)" id="ledgerTitle">PAPER TRADES & P&L LEDGER:</b><table><thead><tr><th>Time</th><th>Side</th><th>In → Out</th><th>Pts</th><th>P&L (₹)</th><th>Exit Reason</th></tr></thead><tbody id="pnlBody"></tbody></table></div>
+<div class="box"><div id="pills"></div><div id="logs" style="font-size:11px;color:var(--sub);margin-top:6px;max-height:85px;overflow-y:auto"></div></div>
 <script>
-let lastStatus = "", autoOn = false, scalpOn = true;
+let lastStatus = "", autoOn = false, scalpOn = true, latestData = null, hoverIdx = -1;
+
+const THEMES = {
+  slate: { bg:'#0b1120', card:'#111827', bar:'#1e293b', txt:'#f8fafc', sub:'#94a3b8', bdr:'#1f2937' },
+  oled:  { bg:'#000000', card:'#09090b', bar:'#18181b', txt:'#fafafa', sub:'#a1a1aa', bdr:'#27272a' },
+  light: { bg:'#f1f5f9', card:'#ffffff', bar:'#e2e8f0', txt:'#0f172a', sub:'#475569', bdr:'#cbd5e1' },
+  navy:  { bg:'#06142e', card:'#0b1f44', bar:'#132d5e', txt:'#f0f9ff', sub:'#93c5fd', bdr:'#1e3a8a' }
+};
+function setTheme(name){
+  const t = THEMES[name] || THEMES.slate;
+  Object.entries(t).forEach(([k,v]) => document.documentElement.style.setProperty('--'+k, v));
+  document.getElementById('bgPick').value = t.bg;
+  localStorage.setItem('ot_theme', name);
+}
+function setCustomBg(hex){
+  document.documentElement.style.setProperty('--bg', hex);
+  localStorage.setItem('ot_custom_bg', hex);
+}
+(function(){
+  const saved = localStorage.getItem('ot_theme');
+  if(saved && THEMES[saved]){ document.getElementById('themeSel').value = saved; setTheme(saved); }
+  const cbg = localStorage.getItem('ot_custom_bg');
+  if(cbg){ setCustomBg(cbg); }
+})();
+
 function beep(freq, dur){
   try {
     const ctx = new (window.AudioContext || window.webkitAudioContext)();
@@ -639,6 +715,7 @@ async function stopAll(){
 }
 
 function draw(d){
+  latestData = d;
   const cv = document.getElementById('cv'), wrap = document.getElementById('scrollWrap');
   if(!d.chart || d.chart.length < 2) return;
   const w = Math.max(wrap.clientWidth - 16, d.chart.length * 10), h = 260, dpr = window.devicePixelRatio || 1;
@@ -647,6 +724,7 @@ function draw(d){
   const vals = d.chart.flatMap(p => [p.ce, p.pe]);
   if(d.sig.ce_mid > 0) vals.push(d.sig.ce_mid);
   if(d.sig.pe_mid > 0) vals.push(d.sig.pe_mid);
+  if(d.sig.dir !== 0 && d.sig.sl > 0) vals.push(d.sig.sl);
   const minV = Math.min(...vals)*0.94, maxV = Math.max(...vals)*1.06;
   const toX = i => 10 + (i/(d.chart.length-1))*(w-64);
   const toY = v => 18 + (1 - (v-minV)/Math.max(maxV-minV,1))*(h-38);
@@ -668,6 +746,9 @@ function draw(d){
   };
   hLine(d.sig.ce_mid, '#34d399', 'CE '+d.sig.ce_mid);
   hLine(d.sig.pe_mid, '#f87171', 'PE '+d.sig.pe_mid);
+  if(d.sig.dir !== 0 && d.sig.sl > 0){
+    hLine(d.sig.sl, '#f59e0b', 'SL '+d.sig.sl);
+  }
   if(!d.scalp_on){
     const isPut = d.pe_ltp >= d.ce_ltp;
     hLine(isPut ? d.sig.pe_t50 : d.sig.ce_t50, '#a855f7', '50%');
@@ -689,8 +770,44 @@ function draw(d){
     ctx.fillText(m.lbl, bx + 4, by + 10);
   });
 
-  if((wrap.scrollWidth - wrap.clientWidth - wrap.scrollLeft) < 120) wrap.scrollLeft = wrap.scrollWidth;
+  if(hoverIdx >= 0 && hoverIdx < d.chart.length){
+    const hx = toX(hoverIdx);
+    ctx.setLineDash([2, 2]);
+    ctx.strokeStyle = '#38bdf8';
+    ctx.beginPath(); ctx.moveTo(hx, 8); ctx.lineTo(hx, h - 18); ctx.stroke();
+    ctx.setLineDash([]);
+  }
+
+  if((wrap.scrollWidth - wrap.clientWidth - wrap.scrollLeft) < 120 && hoverIdx < 0) wrap.scrollLeft = wrap.scrollWidth;
 }
+
+const cvEl = document.getElementById('cv'), tipEl = document.getElementById('tip');
+function handleHover(clientX, clientY){
+  if(!latestData || !latestData.chart || latestData.chart.length < 2) return;
+  const rect = cvEl.getBoundingClientRect();
+  const relX = clientX - rect.left;
+  const w = rect.width;
+  const frac = Math.min(1, Math.max(0, (relX - 10) / Math.max(1, w - 64)));
+  hoverIdx = Math.round(frac * (latestData.chart.length - 1));
+  const pt = latestData.chart[hoverIdx];
+  const mk = (latestData.sig.markers || new Array()).find(m => Math.abs(m.idx - hoverIdx) <= 1);
+  let html = `<b>🕒 ${pt.t} IST</b><br><span style="color:#10b981">CE: ₹${pt.ce}</span> | <span style="color:#ef4444">PE: ₹${pt.pe}</span>`;
+  if(mk){
+    const rPts = (mk.sl - mk.entry).toFixed(1);
+    html += `<br><span style="color:#38bdf8"><b>${mk.lbl}</b> (${mk.t})</span><br>Entry: <b>₹${mk.entry}</b> | SL: <b style="color:#f59e0b">₹${mk.sl} (${rPts}p)</b>`;
+  } else if(latestData.sig.dir !== 0){
+    html += `<br>Active Entry: <b>₹${latestData.sig.entry}</b> | SL: <b style="color:#f59e0b">₹${latestData.sig.sl} (${latestData.sig.sl_pts}p)</b>`;
+  }
+  tipEl.innerHTML = html;
+  tipEl.style.display = 'block';
+  tipEl.style.left = Math.min(window.innerWidth - 185, Math.max(8, clientX + 10)) + 'px';
+  tipEl.style.top = Math.max(8, clientY - 68) + 'px';
+  draw(latestData);
+}
+cvEl.addEventListener('mousemove', e => handleHover(e.clientX, e.clientY));
+cvEl.addEventListener('touchstart', e => { if(e.touches[0]) handleHover(e.touches[0].clientX, e.touches[0].clientY); }, {passive:true});
+cvEl.addEventListener('touchmove', e => { if(e.touches[0]) handleHover(e.touches[0].clientX, e.touches[0].clientY); }, {passive:true});
+cvEl.addEventListener('mouseleave', () => { hoverIdx = -1; tipEl.style.display = 'none'; if(latestData) draw(latestData); });
 async function poll(){
   try{
     const d = await (await fetch('/api/state')).json();
@@ -701,6 +818,10 @@ async function poll(){
     document.getElementById('idx').value = d.index;
     document.getElementById('nLots').disabled = isSx;
     document.getElementById('sLots').disabled = !isSx;
+
+    const rb = document.getElementById('rotBadge');
+    rb.innerText = `NEXT: ${d.next_prod || 'INTRA'} (${d.strike_trade_count || 0}/2)`;
+    rb.style.background = (d.next_prod === 'MARGIN') ? '#7e22ce' : '#0f766e';
 
     autoOn = d.auto_trade; scalpOn = d.scalp_on;
     const ms = document.getElementById('modeStrip'), ml = document.getElementById('modeLabel');
@@ -729,6 +850,15 @@ async function poll(){
       else if(d.sig.status.includes('GET READY')) beep(660, 0.15);
       else if(lastStatus.includes('BUY')) beep(440, 0.25);
       lastStatus = d.sig.status;
+    }
+
+    const slEl = document.getElementById('slKpi');
+    if(d.sig.dir !== 0){
+      slEl.innerText = `₹${d.sig.entry} / ₹${d.sig.sl} (${d.sig.sl_pts >= 0 ? '+' : ''}${d.sig.sl_pts}p)`;
+      slEl.style.color = d.sig.sl_pts >= 0 ? '#10b981' : '#f59e0b';
+    } else {
+      slEl.innerText = 'NO OPEN TRADE';
+      slEl.style.color = '#94a3b8';
     }
 
     const p = d.pnl || {};
