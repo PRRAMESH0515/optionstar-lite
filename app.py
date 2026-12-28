@@ -35,6 +35,7 @@ state = {
     "sensex_lots": 1,
     "max_trades": 5,
     "start_hm": "",
+    "last_order_hm": "",
     "trades_today": 0,
     "live_pos": None,
     "order_logs": list(),
@@ -63,20 +64,26 @@ def log_order(msg):
 def place_dhan_mkt(txn, sec_id, qty, exch_str, label):
     api = dhan_client["api"]
     if not api:
-        return
+        return False
     try:
+        seg_val = api.NSE_FNO if exch_str == "NSE" else api.BSE_FNO
         resp = api.place_order(
             security_id=str(sec_id),
-            exchange_segment="NSE_FNO" if exch_str == "NSE" else "BSE_FNO",
+            exchange_segment=seg_val,
             transaction_type=api.BUY if txn == "B" else api.SELL,
             quantity=int(qty),
             order_type=api.MARKET,
             product_type=api.INTRA,
-            price=0
+            price=0,
+            validity=api.DAY
         )
-        log_order(f"{label} ({txn} {qty} qty) -> {resp.get('status', 'SENT')}")
+        ok = isinstance(resp, dict) and str(resp.get("status", "")).lower() == "success"
+        rem = resp.get("remarks", resp.get("data", resp)) if isinstance(resp, dict) else resp
+        log_order(f"{label} ({txn} {qty}) -> {'OK' if ok else str(rem)[:60]}")
+        return ok
     except Exception as e:
-        log_order(f"ERR {label}: {str(e)[:45]}")
+        log_order(f"ERR {label}: {str(e)[:55]}")
+        return False
 def evaluate_pine_signals(bars, is_sensex, lot_qty):
     if not bars:
         return state["sig"], state["pnl"]
@@ -431,16 +438,18 @@ def refresh_bars_and_signals():
     if auto_on and not state["stopped"]:
         want_dir = sig["dir"]
         if pos and (want_dir == 0 or (want_dir == 1 and pos["side"] == "PUT") or (want_dir == -1 and pos["side"] == "CALL")):
-            place_dhan_mkt("S", pos["sec_id"], pos["qty"], cfg["exch_str"], f"EXIT {pos['side']}")
-            with lock:
-                state["live_pos"] = None
-                pos = None
-        if not pos and want_dir in (1, -1):
+            if place_dhan_mkt("S", pos["sec_id"], pos["qty"], cfg["exch_str"], f"EXIT {pos['side']}"):
+                with lock:
+                    state["live_pos"] = None
+                    pos = None
+        if not pos and want_dir in (1, -1) and state.get("last_order_hm") != cur_hm:
             side_s = "CALL" if want_dir == 1 else "PUT"
             sec_s = str(pair["ce_id"] if want_dir == 1 else pair["pe_id"])
-            place_dhan_mkt("B", sec_s, lot_qty, cfg["exch_str"], f"BUY {side_s}")
             with lock:
-                state["live_pos"] = {"side": side_s, "sec_id": sec_s, "qty": lot_qty, "entry": ce_live if want_dir == 1 else pe_live}
+                state["last_order_hm"] = cur_hm
+            if place_dhan_mkt("B", sec_s, lot_qty, cfg["exch_str"], f"BUY {side_s}"):
+                with lock:
+                    state["live_pos"] = {"side": side_s, "sec_id": sec_s, "qty": lot_qty, "entry": ce_live if want_dir == 1 else pe_live}
 
 def worker():
     while True:
@@ -529,6 +538,7 @@ def api_stop():
 def api_state():
     with lock:
         return jsonify(state)
+
 HTML = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
 <title>⚡ OpenTime Mobile Scalp</title>
 <style>
@@ -646,7 +656,16 @@ function draw(d){
   const line = (k, c, lw) => { ctx.strokeStyle=c; ctx.lineWidth=lw; ctx.beginPath(); d.chart.forEach((p,i)=>i?ctx.lineTo(toX(i),toY(p[k])):ctx.moveTo(toX(i),toY(p[k]))); ctx.stroke(); };
   line('ce','#10b981',2.5); line('pe','#ef4444',2.5);
 
-  const hLine = (v, c, lbl) => { if(!v) return; const y=toY(v); ctx.setLineDash([4,4]); ctx.strokeStyle=c; ctx.beginPath(); ctx.moveTo(10,y); ctx.lineTo(w-54,y); ctx.stroke(); ctx.setLineDash([]); ctx.fillStyle=c; ctx.fillText(lbl, w-52, y+3); };
+  const hLine = (v, c, lbl) => {
+    if(!v) return;
+    const y = toY(v);
+    ctx.setLineDash([4, 4]);
+    ctx.strokeStyle = c;
+    ctx.beginPath(); ctx.moveTo(10, y); ctx.lineTo(w - 54, y); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.fillStyle = c;
+    ctx.fillText(lbl, w - 52, y + 3);
+  };
   hLine(d.sig.ce_mid, '#34d399', 'CE '+d.sig.ce_mid);
   hLine(d.sig.pe_mid, '#f87171', 'PE '+d.sig.pe_mid);
   if(!d.scalp_on){
