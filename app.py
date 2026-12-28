@@ -301,48 +301,54 @@ def load_chain_and_bars(idx_name, req_exp="", req_strike=0):
     api = dhan_client["api"]
     if not api:
         return
-    cfg = INDEX_CFG[idx_name]
-    now_ist = datetime.now(IST)
-    under_id = int(cfg["spot_id"])
-    exp_resp = api.expiry_list(under_security_id=under_id, under_exchange_segment=cfg["idx_exch"])
-    raw_exps = exp_resp.get("data", dict()).get("data", list()) if isinstance(exp_resp, dict) else list()
-    today_iso = now_ist.strftime("%Y-%m-%d")
-    valid_exps = sorted([e for e in raw_exps if isinstance(e, str) and e >= today_iso])[:6] or ["2026-12-29"]
-    chosen_exp = req_exp if req_exp in valid_exps else valid_exps
+    try:
+        with lock:
+            state["last_update"] = f"Loading {idx_name} chain..."
+        cfg = INDEX_CFG[idx_name]
+        now_ist = datetime.now(IST)
+        under_id = int(cfg["spot_id"])
+        exp_resp = api.expiry_list(under_security_id=under_id, under_exchange_segment=cfg["idx_exch"])
+        raw_exps = exp_resp.get("data", dict()).get("data", list()) if isinstance(exp_resp, dict) else list()
+        today_iso = now_ist.strftime("%Y-%m-%d")
+        valid_exps = sorted([e for e in raw_exps if isinstance(e, str) and e >= today_iso])[:6] or ["2026-12-29"]
+        chosen_exp = req_exp if req_exp in valid_exps else valid_exps[0]
 
-    oc_resp = api.option_chain(under_security_id=under_id, under_exchange_segment=cfg["idx_exch"], expiry=chosen_exp)
-    oc_data = oc_resp.get("data", dict()).get("data", dict()) if isinstance(oc_resp, dict) else dict()
-    spot = float(oc_data.get("last_price", 0) or 0) or (25300.0 if idx_name == "NIFTY" else 82300.0)
-    atm = int(round(spot / cfg["step"]) * cfg["step"])
-    s_map = dict()
-    for st_k, legs in oc_data.get("oc", dict()).items():
-        try:
-            st_i = int(round(float(st_k)))
-            c_id = int(legs.get("ce", dict()).get("security_id", 0) or 0)
-            p_id = int(legs.get("pe", dict()).get("security_id", 0) or 0)
-            if c_id > 0 and p_id > 0:
-                s_map[str(st_i)] = {
-                    "ce_id": c_id, "pe_id": p_id,
-                    "ce_ltp": float(legs.get("ce", dict()).get("last_price", 0) or 0),
-                    "pe_ltp": float(legs.get("pe", dict()).get("last_price", 0) or 0),
-                }
-        except Exception:
-            pass
-    all_k = sorted([int(k) for k in s_map.keys()])
-    strikes = [k for k in all_k if abs(k - atm) <= cfg["step"] * 10] or all_k[:21]
-    sel_st = req_strike if req_strike in strikes else (atm if atm in strikes else (strikes[len(strikes) // 2] if strikes else atm))
+        oc_resp = api.option_chain(under_security_id=under_id, under_exchange_segment=cfg["idx_exch"], expiry=chosen_exp)
+        oc_data = oc_resp.get("data", dict()).get("data", dict()) if isinstance(oc_resp, dict) else dict()
+        spot = float(oc_data.get("last_price", 0) or 0) or (25300.0 if idx_name == "NIFTY" else 82300.0)
+        atm = int(round(spot / cfg["step"]) * cfg["step"])
+        s_map = dict()
+        for st_k, legs in oc_data.get("oc", dict()).items():
+            try:
+                st_i = int(round(float(st_k)))
+                c_id = int(legs.get("ce", dict()).get("security_id", 0) or 0)
+                p_id = int(legs.get("pe", dict()).get("security_id", 0) or 0)
+                if c_id > 0 and p_id > 0:
+                    s_map[str(st_i)] = {
+                        "ce_id": c_id, "pe_id": p_id,
+                        "ce_ltp": float(legs.get("ce", dict()).get("last_price", 0) or 0),
+                        "pe_ltp": float(legs.get("pe", dict()).get("last_price", 0) or 0),
+                    }
+            except Exception:
+                pass
+        all_k = sorted([int(k) for k in s_map.keys()])
+        strikes = [k for k in all_k if abs(k - atm) <= cfg["step"] * 10] or all_k[:21]
+        sel_st = req_strike if req_strike in strikes else (atm if atm in strikes else (strikes[len(strikes) // 2] if strikes else atm))
 
-    with lock:
-        state["index"] = idx_name
-        state["spot"] = spot
-        state["atm"] = atm
-        state["expiries"] = valid_exps
-        state["selected_exp"] = chosen_exp
-        state["strikes"] = strikes
-        state["strike_map"] = s_map
-        state["selected_strike"] = sel_st
+        with lock:
+            state["index"] = idx_name
+            state["spot"] = spot
+            state["atm"] = atm
+            state["expiries"] = valid_exps
+            state["selected_exp"] = chosen_exp
+            state["strikes"] = strikes
+            state["strike_map"] = s_map
+            state["selected_strike"] = sel_st
 
-    refresh_bars_and_signals()
+        refresh_bars_and_signals()
+    except Exception as e:
+        with lock:
+            state["last_update"] = f"Err: {str(e)[:35]}"
 
 def refresh_bars_and_signals():
     api = dhan_client["api"]
@@ -544,7 +550,13 @@ function beep(freq, dur){
     o.start(); g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + dur); o.stop(ctx.currentTime + dur);
   } catch(e){}
 }
-async function conn(){ await fetch('/api/connect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:document.getElementById('tok').value})}); }
+async function conn(){
+  const t = document.getElementById('tok').value.trim();
+  if(!t){ alert('Please paste your Dhan Daily Token first'); return; }
+  document.getElementById('upd').innerText = 'Connecting...';
+  await fetch('/api/connect',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({token:t})});
+}
+
 async function upd(){ await fetch('/api/cfg',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({index:document.getElementById('idx').value,exp:document.getElementById('exp').value,strike:Number(document.getElementById('st').value||0)})}); }
 async function toggleAuto(){ autoOn=!autoOn; await fetch('/api/cfg',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({auto_trade:autoOn})}); }
 async function toggleScalp(){ scalpOn=!scalpOn; await fetch('/api/cfg',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({scalp_on:scalpOn})}); }
