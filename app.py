@@ -133,9 +133,10 @@ def evaluate_pine_signals(bars, is_sensex, lot_qty):
         ts = b["t"]
         hr, mn = int(ts[:2]), int(ts[3:5])
         mins = hr * 60 + mn
-        in_orb = (9 * 60 + 15) <= mins < (9 * 60 + 30)
-        orb_ok = mins >= (9 * 60 + 30)
-        sess_ok = (9 * 60 + 30) <= mins <= (15 * 60 + 14)
+        in_orb = (9 * 60 + 15) <= mins <= (9 * 60 + 20)
+        orb_ok = mins > (9 * 60 + 20)
+        sess_ok = (9 * 60 + 21) <= mins <= (15 * 60 + 14)
+        
         eod_exit = mins >= (15 * 60 + 15)
         is_confirmed_bar = (i < last_idx)
 
