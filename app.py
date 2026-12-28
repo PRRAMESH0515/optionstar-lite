@@ -273,6 +273,8 @@ def evaluate_pine_signals(bars, is_sensex, lot_qty):
                     markers.append({"idx": i, "px": ex_px, "lbl": f"✖ {pts:+.0f}", "clr": "#eab308", "above": True, "entry": entry_px, "sl": sl_px, "t": ts})
                     active_dir = 0; last_act = i
             else:
+                if peak_px >= entry_px + (35.0 if is_sensex else 12.0):
+                    sl_px = round(max(sl_px, entry_px + (12.0 if is_sensex else 4.0)), 2)
                 if orb_ok and ce_t50 > 0 and use_ce_hi > 0 and ch >= ce_t50 and not t50_trailed:
                     t50_trailed = True
                     sl_px = round(max(sl_px, use_ce_hi), 2)
@@ -298,6 +300,8 @@ def evaluate_pine_signals(bars, is_sensex, lot_qty):
                     active_dir = 0; is_strong = False; last_act = i
 
         elif active_dir == -1:
+            if peak_px >= entry_px + (35.0 if is_sensex else 12.0):
+                 sl_px = round(max(sl_px, entry_px + (12.0 if is_sensex else 4.0)), 2)
             peak_px = max(peak_px, ph)
             bars_held = i - last_act
             if scalp_mode:
