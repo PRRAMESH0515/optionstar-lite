@@ -34,7 +34,7 @@ state = {
     "sl_pts_in": 10.0,
     "orb_hr": 9,
     "orb_min": 15,
-    "orb_period": 5,
+    "orb_period": 15,
     "ce_mid_override": 0.0,
     "pe_mid_override": 0.0,
     "live_orb": {"date": "", "strike": 0, "win_key": "", "ce_hi": 0.0, "ce_lo": 0.0, "pe_hi": 0.0, "pe_lo": 0.0},
@@ -103,7 +103,7 @@ def evaluate_pine_signals(bars, is_sensex, lot_qty):
     user_sl    = max(2.0, float(state["sl_pts_in"] or (30.0 if is_sensex else 10.0)))
     orb_hr     = max(9, min(15, int(state.get("orb_hr", 9) or 9)))
     orb_min    = max(0, min(59, int(state.get("orb_min", 15) if state.get("orb_min") is not None else 15)))
-    orb_per    = max(1, min(120, int(state.get("orb_period", 5) or 5)))
+    orb_per    = max(1, min(120, int(state.get("orb_period", 15) or 15)))
     orb_start_m = orb_hr * 60 + orb_min
     orb_end_m   = orb_start_m + orb_per
 
@@ -121,13 +121,13 @@ def evaluate_pine_signals(bars, is_sensex, lot_qty):
     alpha = 2.0 / 5.0
 
     ce_orb_hi = ce_orb_lo = pe_orb_hi = pe_orb_lo = 0.0
-    ce_c_h, pe_c_h, ce_ts_h, pe_ts_h, ce_vel_h, pe_vel_h = list(), list(), list(), list(), list(), list()
+    ce_c_h, pe_c_h, ce_h_h, pe_h_h, ce_ts_h, pe_ts_h, ce_vel_h, pe_vel_h = list(), list(), list(), list(), list(), list(), list(), list()
 
     active_dir = 0
     trades_cnt = 0
-    ce_side_cnt = 0
-    pe_side_cnt = 0
     last_act = -100
+    last_strong = -100
+    last_gamma_ex = -100
     is_strong = False
     t50_trailed = False
     entry_px = peak_px = sl_px = init_sl_px = 0.0
@@ -147,7 +147,7 @@ def evaluate_pine_signals(bars, is_sensex, lot_qty):
         mins = hr * 60 + mn
         in_orb = orb_start_m <= mins < orb_end_m
         orb_ok = mins >= orb_end_m
-        sess_ok = orb_end_m <= mins <= (15 * 60 + 14)
+        sess_ok = (9 * 60 + 20) <= mins <= (15 * 60 + 14)
         eod_exit = mins >= (15 * 60 + 15)
         is_confirmed_bar = (i < last_idx)
 
@@ -203,6 +203,7 @@ def evaluate_pine_signals(bars, is_sensex, lot_qty):
         pe_ts = 100.0 * math.tanh(pe_sm * 0.25)
 
         ce_c_h.append(cc); pe_c_h.append(pc)
+        ce_h_h.append(ch); pe_h_h.append(ph)
         ce_ts_h.append(ce_ts); pe_ts_h.append(pe_ts)
         ce_v3 = cc - ce_c_h[max(0, i - 3)]
         pe_v3 = pc - pe_c_h[max(0, i - 3)]
@@ -210,33 +211,48 @@ def evaluate_pine_signals(bars, is_sensex, lot_qty):
         pe_vel = pe_v3 if i == 0 else (0.5 * pe_v3 + 0.5 * pe_vel_h[-1])
         ce_vel_h.append(ce_vel); pe_vel_h.append(pe_vel)
 
-        if i == 0 or not orb_ok:
+        if i == 0:
             continue
 
-        ce_mid_trig = ce_mid > 0 and (i - last_act >= 4) and (cl <= ce_mid * 1.02 or ce_c_h[-2] <= ce_mid) and (ce_mid < cc <= ce_mid + mid_band) and (cc > co) and (ce_ts > ce_ts_h[-2])
-        pe_mid_trig = pe_mid > 0 and (i - last_act >= 4) and (pl <= pe_mid * 1.02 or pe_c_h[-2] <= pe_mid) and (pe_mid < pc <= pe_mid + mid_band) and (pc > po) and (pe_ts > pe_ts_h[-2])
+        # Exact Pine Script v2 Entry Conditions (Mid Bounce, ORB Break, Zero Cross, VWAP Bounce, Momentum Re-Entry)
+        ce_mid_trig = orb_ok and ce_mid > 0 and (i - last_act >= 4) and (cl <= ce_mid * 1.015) and (ce_mid < cc <= ce_mid + mid_band) and (cc > co) and (cc > ce_c_h[-2])
+        pe_mid_trig = orb_ok and pe_mid > 0 and (i - last_act >= 4) and (pl <= pe_mid * 1.015) and (pe_mid < pc <= pe_mid + mid_band) and (pc > po) and (pc > pe_c_h[-2])
 
-        ce_orb_brk = (mins <= orb_end_m + 90) and use_ce_hi > 0 and cc > use_ce_hi and ce_c_h[-2] <= use_ce_hi and (cc - co <= max_chase)
-        pe_orb_brk = (mins <= orb_end_m + 90) and use_pe_hi > 0 and pc > use_pe_hi and pe_c_h[-2] <= use_pe_hi and (pc - po <= max_chase)
+        ce_orb_brk = orb_ok and use_ce_hi > 0 and use_pe_lo > 0 and (cc > use_ce_hi) and (ce_c_h[-2] <= use_ce_hi) and (pc < use_pe_lo * 1.03)
+        pe_orb_brk = orb_ok and use_pe_hi > 0 and use_ce_lo > 0 and (pc > use_pe_hi) and (pe_c_h[-2] <= use_pe_hi) and (cc < use_ce_lo * 1.03)
 
-        ce_z_cross = (i - last_act >= 4) and (ce_ts_h[-2] <= 0 < ce_ts) and (ce_ts > pe_ts) and (cc > ce_mid) and (cc - co <= max_chase)
-        pe_z_cross = (i - last_act >= 4) and (pe_ts_h[-2] <= 0 < pe_ts) and (pe_ts > ce_ts) and (pc > pe_mid) and (pc - po <= max_chase)
+        ce_z_cross = (ce_ts_h[-2] <= 0 < ce_ts) and (ce_ts > pe_ts)
+        pe_z_cross = (pe_ts_h[-2] <= 0 < pe_ts) and (pe_ts > ce_ts)
+
+        prev_cl = bars[i - 1]["cl"]
+        prev_pl = bars[i - 1]["pl"]
+        ce_vw_bounce = (i - last_act >= 8) and (cc > ce_vw) and (cl <= ce_vw * 1.01 or prev_cl <= ce_vw * 1.01) and (ce_ts > 15) and (cc > pc)
+        pe_vw_bounce = (i - last_act >= 8) and (pc > pe_vw) and (pl <= pe_vw * 1.01 or prev_pl <= pe_vw * 1.01) and (pe_ts > 15) and (pc > cc)
+
+        ce_hi_45 = max(ce_h_h[max(0, i - 45):i]) if i >= 1 else ch
+        pe_hi_45 = max(pe_h_h[max(0, i - 45):i]) if i >= 1 else ph
+        can_reenter = (i - last_gamma_ex >= 10)
+        ce_mom = can_reenter and (cc >= ce_hi_45 * 0.96) and (ce_ts > 40) and (pe_ts < -40) and (cc > ce_vw) and (cc > pc)
+        pe_mom = can_reenter and (pc >= pe_hi_45 * 0.96) and (pe_ts > 40) and (ce_ts < -40) and (pc > pe_vw) and (pc > cc)
+
+        ce_above_mid = (ce_mid == 0) or (cc > ce_mid)
+        pe_above_mid = (pe_mid == 0) or (pc > pe_mid)
 
         if is_confirmed_bar and sess_ok and active_dir == 0 and trades_cnt < state["max_trades"]:
-            if ce_side_cnt < 2 and cc > co and cc > ce_c_h[-2] and (ce_mid_trig or ce_orb_brk or ce_z_cross):
+            if ce_above_mid and cc > co and cc > ce_c_h[-2] and (ce_mid_trig or ce_orb_brk or ce_z_cross or ce_vw_bounce or ce_mom):
                 sl_px = round(max(1.0, cc - user_sl), 2)
                 init_sl_px = sl_px
-                active_dir = 1; trades_cnt += 1; ce_side_cnt += 1; pe_side_cnt = 0; last_act = i
+                active_dir = 1; trades_cnt += 1; last_act = i
                 entry_px = cc; peak_px = cc; entry_t = ts; side = "CALL"; is_strong = False; t50_trailed = False
-                tag = "🎯 MID CALL" if ce_mid_trig else ("🚀 ORB CALL" if ce_orb_brk else "▲ BUY CALL")
+                tag = "🎯 MID CALL" if ce_mid_trig else ("🚀 ORB CALL" if ce_orb_brk else ("⚡ VWAP CALL" if ce_vw_bounce else "▲ BUY CALL"))
                 pills.append({"t": ts, "txt": f"{tag} ₹{cc:.2f} | SL ₹{sl_px:.2f} (-{user_sl:g}p)", "clr": "#10b981"})
                 markers.append({"idx": i, "px": cc, "lbl": f"▲ CE {cc:.0f}", "clr": "#10b981", "above": False, "entry": cc, "sl": sl_px, "t": ts})
-            elif pe_side_cnt < 2 and pc > po and pc > pe_c_h[-2] and (pe_mid_trig or pe_orb_brk or pe_z_cross):
+            elif pe_above_mid and pc > po and pc > pe_c_h[-2] and (pe_mid_trig or pe_orb_brk or pe_z_cross or pe_vw_bounce or pe_mom):
                 sl_px = round(max(1.0, pc - user_sl), 2)
                 init_sl_px = sl_px
-                active_dir = -1; trades_cnt += 1; pe_side_cnt += 1; ce_side_cnt = 0; last_act = i
+                active_dir = -1; trades_cnt += 1; last_act = i
                 entry_px = pc; peak_px = pc; entry_t = ts; side = "PUT"; is_strong = False; t50_trailed = False
-                tag = "🎯 MID PUT" if pe_mid_trig else ("🚀 ORB PUT" if pe_orb_brk else "▼ BUY PUT")
+                tag = "🎯 MID PUT" if pe_mid_trig else ("🚀 ORB PUT" if pe_orb_brk else ("⚡ VWAP PUT" if pe_vw_bounce else "▼ BUY PUT"))
                 pills.append({"t": ts, "txt": f"{tag} ₹{pc:.2f} | SL ₹{sl_px:.2f} (-{user_sl:g}p)", "clr": "#ef4444"})
                 markers.append({"idx": i, "px": pc, "lbl": f"▼ PE {pc:.0f}", "clr": "#ef4444", "above": False, "entry": pc, "sl": sl_px, "t": ts})
         if active_dir == 1:
@@ -257,18 +273,23 @@ def evaluate_pine_signals(bars, is_sensex, lot_qty):
                     markers.append({"idx": i, "px": ex_px, "lbl": f"✖ {pts:+.0f}", "clr": "#eab308", "above": True, "entry": entry_px, "sl": sl_px, "t": ts})
                     active_dir = 0; last_act = i
             else:
-                if ce_t50 > 0 and use_ce_hi > 0 and ch >= ce_t50 and not t50_trailed:
+                if orb_ok and ce_t50 > 0 and use_ce_hi > 0 and ch >= ce_t50 and not t50_trailed:
                     t50_trailed = True
                     sl_px = round(max(sl_px, use_ce_hi), 2)
-                if sum(1 for v in ce_vel_h[-3:] if v > vel_thr) >= 2 and not is_strong and (bars_held >= 2):
+                if sum(1 for v in ce_vel_h[-3:] if v > vel_thr) >= 2 and (cc >= peak_px * 0.98) and not is_strong and (bars_held >= 3) and (i - last_strong >= 20):
                     is_strong = True
-                    pills.append({"t": ts, "txt": f"🔥 STRONG CALL @ ₹{cc:.2f}", "clr": "#a855f7"})
-                hit_100 = (ce_t100 > 0 and ch >= ce_t100)
+                    last_strong = i
+                    pills.append({"t": ts, "txt": f"🔥 STRONG CALL · HOLD @ ₹{cc:.2f}", "clr": "#a855f7"})
+                min_g = 45.0 if is_sensex else 10.0
+                hi_vel = max(ce_vel_h[max(0, i - 4):i]) if i >= 1 else 0.0
+                gamma_ex = (not is_strong or cc < ce_vw) and (hi_vel > vel_thr) and (ce_vel < ce_vel_h[-2] * 0.65) and (cc < ce_c_h[-2]) and (cc > entry_px + min_g) and (bars_held >= 5)
                 sl_hit = (cl <= sl_px) and (bars_held >= 2)
-                vw_brk = (bars_held >= 5) and (not is_strong) and (ce_ts < 0 and cc < ce_vw * 0.97)
-                if eod_exit or hit_100 or sl_hit or vw_brk:
-                    ex_px = ce_t100 if hit_100 else (sl_px if sl_hit else cc)
-                    ex_tag = "⏰ 3:15 EXIT" if eod_exit else ("🎯 100% TARGET" if hit_100 else ("💰 50% TRAIL SL" if (sl_hit and t50_trailed) else ("🛑 SL EXIT" if sl_hit else "✖ VWAP EXIT")))
+                vw_brk = (bars_held >= 6) and (ce_ts < 0 and cc < ce_vw * 0.97)
+                if eod_exit or sl_hit or gamma_ex or vw_brk:
+                    if gamma_ex:
+                        last_gamma_ex = i
+                    ex_px = sl_px if sl_hit else cc
+                    ex_tag = "⏰ 3:15 EXIT" if eod_exit else ("💰 TRAIL SL EXIT" if (sl_hit and t50_trailed) else ("🛑 SL EXIT" if sl_hit else ("🔴 GAMMA EXIT" if gamma_ex else "✖ VWAP EXIT")))
                     pts = round(ex_px - entry_px, 2)
                     if mins >= st_mins:
                         closed_trades.append({"in_t": entry_t, "out_t": ts, "side": "CALL", "sl_px": init_sl_px, "sl_p": round(init_sl_px - entry_px, 1), "in_px": entry_px, "out_px": ex_px, "pts": pts, "rs": round(pts * lot_qty, 0), "tag": ex_tag})
@@ -294,18 +315,23 @@ def evaluate_pine_signals(bars, is_sensex, lot_qty):
                     markers.append({"idx": i, "px": ex_px, "lbl": f"✖ {pts:+.0f}", "clr": "#eab308", "above": True, "entry": entry_px, "sl": sl_px, "t": ts})
                     active_dir = 0; last_act = i
             else:
-                if pe_t50 > 0 and use_pe_hi > 0 and ph >= pe_t50 and not t50_trailed:
+                if orb_ok and pe_t50 > 0 and use_pe_hi > 0 and ph >= pe_t50 and not t50_trailed:
                     t50_trailed = True
                     sl_px = round(max(sl_px, use_pe_hi), 2)
-                if sum(1 for v in pe_vel_h[-3:] if v > vel_thr) >= 2 and not is_strong and (bars_held >= 2):
+                if sum(1 for v in pe_vel_h[-3:] if v > vel_thr) >= 2 and (pc >= peak_px * 0.98) and not is_strong and (bars_held >= 3) and (i - last_strong >= 20):
                     is_strong = True
-                    pills.append({"t": ts, "txt": f"🔥 STRONG PUT @ ₹{pc:.2f}", "clr": "#a855f7"})
-                hit_100 = (pe_t100 > 0 and ph >= pe_t100)
+                    last_strong = i
+                    pills.append({"t": ts, "txt": f"🔥 STRONG PUT · HOLD @ ₹{pc:.2f}", "clr": "#a855f7"})
+                min_g = 45.0 if is_sensex else 10.0
+                hi_vel = max(pe_vel_h[max(0, i - 4):i]) if i >= 1 else 0.0
+                gamma_ex = (not is_strong or pc < pe_vw) and (hi_vel > vel_thr) and (pe_vel < pe_vel_h[-2] * 0.65) and (pc < pe_c_h[-2]) and (pc > entry_px + min_g) and (bars_held >= 5)
                 sl_hit = (pl <= sl_px) and (bars_held >= 2)
-                vw_brk = (bars_held >= 5) and (not is_strong) and (pe_ts < 0 and pc < pe_vw * 0.97)
-                if eod_exit or hit_100 or sl_hit or vw_brk:
-                    ex_px = pe_t100 if hit_100 else (sl_px if sl_hit else pc)
-                    ex_tag = "⏰ 3:15 EXIT" if eod_exit else ("🎯 100% TARGET" if hit_100 else ("💰 50% TRAIL SL" if (sl_hit and t50_trailed) else ("🛑 SL EXIT" if sl_hit else "✖ VWAP EXIT")))
+                vw_brk = (bars_held >= 6) and (pe_ts < 0 and pc < pe_vw * 0.97)
+                if eod_exit or sl_hit or gamma_ex or vw_brk:
+                    if gamma_ex:
+                        last_gamma_ex = i
+                    ex_px = sl_px if sl_hit else pc
+                    ex_tag = "⏰ 3:15 EXIT" if eod_exit else ("💰 TRAIL SL EXIT" if (sl_hit and t50_trailed) else ("🛑 SL EXIT" if sl_hit else ("🔴 GAMMA EXIT" if gamma_ex else "✖ VWAP EXIT")))
                     pts = round(ex_px - entry_px, 2)
                     if mins >= st_mins:
                         closed_trades.append({"in_t": entry_t, "out_t": ts, "side": "PUT", "sl_px": init_sl_px, "sl_p": round(init_sl_px - entry_px, 1), "in_px": entry_px, "out_px": ex_px, "pts": pts, "rs": round(pts * lot_qty, 0), "tag": ex_tag})
@@ -334,7 +360,7 @@ def evaluate_pine_signals(bars, is_sensex, lot_qty):
         st_txt = f"⚡ GET READY PUT · Near ORB Mid ₹{pe_mid:.2f}"
         st_bg = "#d97706"
     else:
-        mode_lbl = f"SCALP {user_scalp:g}PT · SL {user_sl:g}PT · ORB {orb_per}m" if scalp_mode else f"50/100% · SL {user_sl:g}PT · ORB {orb_per}m"
+        mode_lbl = f"SCALP {user_scalp:g}PT · SL {user_sl:g}PT · ORB {orb_per}m" if scalp_mode else f"GAMMA/TRAIL · SL {user_sl:g}PT · ORB {orb_per}m"
         st_txt = f"⏸ WAIT [{mode_lbl}] · ({trades_cnt}/{state['max_trades']})"
         st_bg = "#334155"
 
@@ -583,7 +609,7 @@ def api_cfg():
             return jsonify({"ok": True})
         if "scalp_on" in d:
             state["scalp_on"] = bool(d["scalp_on"])
-            log_order(f"STRATEGY -> {'SCALP ' + str(state['scalp_pts']) + ' PT' if state['scalp_on'] else '50% / 100% TARGET'}")
+            log_order(f"EXIT MODE -> {'SCALP ' + str(state['scalp_pts']) + ' PT' if state['scalp_on'] else 'PINE GAMMA / 50% TRAIL'}")
         if "scalp_pts" in d:
             state["scalp_pts"] = max(1.0, float(d["scalp_pts"] or 10.0))
         if "sl_pts_in" in d:
@@ -597,7 +623,7 @@ def api_cfg():
             state["ce_mid_override"] = 0.0
             state["pe_mid_override"] = 0.0
         if "orb_period" in d:
-            state["orb_period"] = max(1, min(120, int(d["orb_period"] or 5)))
+            state["orb_period"] = max(1, min(120, int(d["orb_period"] or 15)))
             state["ce_mid_override"] = 0.0
             state["pe_mid_override"] = 0.0
         if "ce_mid_override" in d:
@@ -695,7 +721,7 @@ HTML = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport"
   <button id="scalpBtn" onclick="toggleScalp()" style="background:#059669">🎯 SCALP: ON</button>
   <span>ORB Hr:</span><input id="orbHr" type="number" value="9" min="9" max="15" style="width:38px" onchange="saveParams()">
   <span>Min:</span><input id="orbMin" type="number" value="15" min="0" max="59" style="width:40px" onchange="saveParams()">
-  <span>Period(m):</span><input id="orbPer" type="number" value="5" min="1" max="120" style="width:42px" onchange="saveParams()">
+  <span>Period(m):</span><input id="orbPer" type="number" value="15" min="1" max="120" style="width:42px" onchange="saveParams()">
   <span>Tgt:</span><input id="sPts" type="number" value="10" min="1" step="1" style="width:42px" onchange="saveParams()">
   <span>SL:</span><input id="slPts" type="number" value="10" min="2" step="1" style="width:42px" onchange="saveParams()">
   <span>CE Mid:</span><input id="ceMidIn" type="number" step="0.05" placeholder="Auto" style="width:56px" onchange="saveParams()">
@@ -785,7 +811,7 @@ async function saveParams(){
   await fetch('/api/cfg',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({
     orb_hr:Number(document.getElementById('orbHr').value||9),
     orb_min:Number(document.getElementById('orbMin').value||15),
-    orb_period:Number(document.getElementById('orbPer').value||5),
+    orb_period:Number(document.getElementById('orbPer').value||15),
     scalp_pts:Number(document.getElementById('sPts').value||10),
     sl_pts_in:Number(document.getElementById('slPts').value||10),
     ce_mid_override:Number(document.getElementById('ceMidIn').value||0),
@@ -930,7 +956,7 @@ async function poll(){
       document.getElementById('ledgerTitle').innerText = 'PAPER TRADES & P&L LEDGER:';
     }
 
-    sb.innerText = scalpOn ? `🎯 SCALP: ON (${d.scalp_pts}pt)` : '🎯 SCALP: OFF (50/100%)';
+    sb.innerText = scalpOn ? `🎯 SCALP: ON (${d.scalp_pts}pt)` : '🎯 GAMMA/TRAIL: ON';
     sb.style.background = scalpOn ? '#059669' : '#7e22ce';
 
     const b = document.getElementById('banner');
