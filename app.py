@@ -214,8 +214,11 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
         p3_pe = pe_dom and (max(ce_ts_h[max(0, i-8):i]) >= 65.0) and (ce_ts < ce_ts_h[-2] - 10.0)
 
         # Priority 4: TrendScalper Zero Crossover / Cross Above Zero -> DOUBLE STRONG
-        ts_zero_ce = (ce_ts_h[-2] <= 0.0 < ce_ts) and (cc > ce_vw) and (cc > co) and (cc > pc or pc < pe_vw)
-        ts_zero_pe = (pe_ts_h[-2] <= 0.0 < pe_ts) and (pc > pe_vw) and (pc > po) and (pc > cc or cc < ce_vw)
+        #ts_zero_ce = (ce_ts_h[-2] <= 0.0 < ce_ts) and (cc > ce_vw) and (cc > co) and (cc > pc or pc < pe_vw)
+        #ts_zero_pe = (pe_ts_h[-2] <= 0.0 < pe_ts) and (pc > pe_vw) and (pc > po) and (pc > cc or cc < ce_vw)
+        ts_zero_ce = (ce_ts_h[-2] <= 0.0 < ce_ts) and (cc > ce_vw) and (cc > co) and (cc > pc)
+        ts_zero_pe = (pe_ts_h[-2] <= 0.0 < pe_ts) and (pc > pe_vw) and (pc > po) and (pc > cc)
+        
         p4_ce = ts_zero_ce or (ce_dom and (ce_ts_h[-2] <= pe_ts_h[-2]) and (ce_ts > pe_ts) and (ce_ts > 0))
         p4_pe = ts_zero_pe or (pe_dom and (pe_ts_h[-2] <= ce_ts_h[-2]) and (pe_ts > ce_ts) and (pe_ts > 0))
 
@@ -266,8 +269,11 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
                     active_dir = 0; last_act = i
             else:
                 gain_p = peak_px - entry_px
-                if gain_p >= (60.0 if is_sensex else 22.0):
-                    sl_px = round(max(sl_px, entry_px + (gain_p * 0.45)), 2)
+                if gain_p >= (60.0 if is_sensex else 25.0):
+                    if ce_ts > 75.0:
+                        sl_px = round(max(sl_px, entry_px + (5.0 if is_sensex else 2.0)), 2)
+                    else:
+                        sl_px = round(max(sl_px, entry_px + (gain_p * 0.50)), 2)
                 sl_hit = (cl <= sl_px) and (bars_held >= 2)
                 vw_brk = (bars_held >= 4) and (cc < ce_vw) and (ce_ts < 0)
                 if eod_exit or sl_hit or vw_brk:
@@ -299,8 +305,12 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
                     active_dir = 0; last_act = i
             else:
                 gain_p = peak_px - entry_px
-                if gain_p >= (60.0 if is_sensex else 22.0):
-                    sl_px = round(max(sl_px, entry_px + (gain_p * 0.45)), 2)
+                if gain_p >= (60.0 if is_sensex else 25.0):
+                    if ce_ts > 75.0:
+                        sl_px = round(max(sl_px, entry_px + (5.0 if is_sensex else 2.0)), 2)
+                    else:
+                        sl_px = round(max(sl_px, entry_px + (gain_p * 0.50)), 2)
+                    
                 sl_hit = (pl <= sl_px) and (bars_held >= 2)
                 vw_brk = (bars_held >= 4) and (pc < pe_vw) and (pe_ts < 0)
                 if eod_exit or sl_hit or vw_brk:
