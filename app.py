@@ -202,8 +202,10 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
         # Strong Rising TS Confirmation (> 20.0 & Rising) -> Blocks 10:10 NIFTY CALL & 14:00 SENSEX CALL Flickers
         #ce_dom = (ce_ts - pe_ts >= 35.0) and (ce_ts > 20.0) and (ce_ts >= ce_ts_h[-2]) and (cc > ce_vw * 1.02) and (cc > co)
         #pe_dom = (pe_ts - ce_ts >= 35.0) and (pe_ts > 20.0) and (pe_ts >= pe_ts_h[-2]) and (pc > pe_vw * 1.02) and (pc > po)
-        ce_lead_ok = True if is_sensex else (cc > pc * 1.15)
-        pe_lead_ok = True if is_sensex else (pc > cc * 1.15)
+        #ce_lead_ok = True if is_sensex else (cc > pc * 1.15)
+        #pe_lead_ok = True if is_sensex else (pc > cc * 1.15)
+        ce_lead_ok = True if is_sensex else (cc > pc * 1.25)
+        pe_lead_ok = True if is_sensex else (pc > cc * 1.25)
 
         ce_dom = (ce_ts - pe_ts >= 35.0) and (ce_ts > 20.0) and (ce_ts >= ce_ts_h[-2]) and (cc > ce_vw * 1.02) and (cc > co) and ce_lead_ok
         pe_dom = (pe_ts - ce_ts >= 35.0) and (pe_ts > 20.0) and (pe_ts >= pe_ts_h[-2]) and (pc > pe_vw * 1.02) and (pc > po) and pe_lead_ok
@@ -227,9 +229,14 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
 
         ce_lvl = orb_ok and ((ce_mid > 0 and (cl <= ce_mid * 1.015 or ce_c_h[-2] <= ce_mid) and cc > ce_mid) or (cl <= ce_poc * 1.015 and cc > ce_poc))
         pe_lvl = orb_ok and ((pe_mid > 0 and (pl <= pe_mid * 1.015 or pe_c_h[-2] <= pe_mid) and pc > pe_mid) or (pl <= pe_poc * 1.015 and pc > pe_poc))
-        p5_ce = ce_dom and (ce_ts > 35.0) and (ce_ts - ce_ts_h[-2] >= 12.0) and ce_lvl and (i - last_act >= 6)
-        p5_pe = pe_dom and (pe_ts > 35.0) and (pe_ts - pe_ts_h[-2] >= 12.0) and pe_lvl and (i - last_act >= 6)
+       # p5_ce = ce_dom and (ce_ts > 35.0) and (ce_ts - ce_ts_h[-2] >= 12.0) and ce_lvl and (i - last_act >= 6)
+       # p5_pe = pe_dom and (pe_ts > 35.0) and (pe_ts - pe_ts_h[-2] >= 12.0) and pe_lvl and (i - last_act >= 6)
 
+        orb_brk_ce = orb_ok and (mins <= orb_end_m + 5) and (use_ce_hi > 0) and (cc > use_ce_hi) and (ce_ts > 50.0) and (ce_ts - pe_ts >= 50.0) and ce_lead_ok
+        orb_brk_pe = orb_ok and (mins <= orb_end_m + 5) and (use_pe_hi > 0) and (pc > use_pe_hi) and (pe_ts > 50.0) and (pe_ts - ce_ts >= 50.0) and pe_lead_ok
+        p5_ce = orb_brk_ce or (ce_dom and (ce_ts > 35.0) and (ce_ts - ce_ts_h[-2] >= 12.0) and ce_lvl and (i - last_act >= 6))
+        p5_pe = orb_brk_pe or (pe_dom and (pe_ts > 35.0) and (pe_ts - pe_ts_h[-2] >= 12.0) and pe_lvl and (i - last_act >= 6))
+        
         if is_confirmed and sess_ok and active_dir == 0 and trades_cnt < state["max_trades"]:
             ce_prio = "TS-X" if p4_ce else ("PX-X" if p1_ce else ("TS-UP" if p2_ce else ("TS-DN" if p3_ce else ("ORB" if p5_ce else ""))))
             pe_prio = "TS-X" if p4_pe else ("PX-X" if p1_pe else ("TS-UP" if p2_pe else ("TS-DN" if p3_pe else ("ORB" if p5_pe else ""))))
