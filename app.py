@@ -255,12 +255,17 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
             t150 = round(entry_px + ce_orb_rng * 1.50, 2)
             t200 = round(entry_px + ce_orb_rng * 2.00, 2)
 
-            if peak_px >= t150:
-                sl_px = round(max(sl_px, t100), 2)
-            elif peak_px >= t100:
-                sl_px = round(max(sl_px, t50), 2)
-            elif peak_px >= t50:
-                sl_px = round(max(sl_px, round(entry_px + ce_orb_rng * 0.25, 2)), 2)
+            gain_p = peak_px - entry_px
+            if gain_p >= (55.0 if is_sensex else 22.0):
+                sl_px = round(max(sl_px, entry_px + (30.0 if is_sensex else 12.0)), 2)
+            if ce_ts <= 40.0:
+                if peak_px >= t150:
+                    sl_px = round(max(sl_px, t100), 2)
+                elif peak_px >= t100:
+                    sl_px = round(max(sl_px, t50), 2)
+                elif peak_px >= t50:
+                    sl_px = round(max(sl_px, round(entry_px + ce_orb_rng * 0.25, 2)), 2)
+
 
             orb_200_hit = (ch >= t200)
             sl_hit = (cl <= sl_px) and (bars_held >= 2)
@@ -284,12 +289,16 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
             t150 = round(entry_px + pe_orb_rng * 1.50, 2)
             t200 = round(entry_px + pe_orb_rng * 2.00, 2)
 
-            if peak_px >= t150:
-                sl_px = round(max(sl_px, t100), 2)
-            elif peak_px >= t100:
-                sl_px = round(max(sl_px, t50), 2)
-            elif peak_px >= t50:
-                sl_px = round(max(sl_px, round(entry_px + pe_orb_rng * 0.25, 2)), 2)
+            gain_p = peak_px - entry_px
+            if gain_p >= (55.0 if is_sensex else 22.0):
+                sl_px = round(max(sl_px, entry_px + (30.0 if is_sensex else 12.0)), 2)
+            if pe_ts <= 40.0:
+                if peak_px >= t150:
+                    sl_px = round(max(sl_px, t100), 2)
+                elif peak_px >= t100:
+                    sl_px = round(max(sl_px, t50), 2)
+                elif peak_px >= t50:
+                    sl_px = round(max(sl_px, round(entry_px + pe_orb_rng * 0.25, 2)), 2)
 
             orb_200_hit = (ph >= t200)
             sl_hit = (pl <= sl_px) and (bars_held >= 2)
@@ -429,8 +438,11 @@ def refresh_bars_and_signals():
     d_str = now_ist.strftime("%Y-%m-%d")
     f_dt, t_dt = f"{d_str} 09:15:00", now_ist.strftime("%Y-%m-%d %H:%M:%S")
 
-    ce_r = api.intraday_minute_data(str(pair["ce_id"]), cfg["seg"], "OPTIDX", f_dt, t_dt).get("data", dict())
-    pe_r = api.intraday_minute_data(str(pair["pe_id"]), cfg["seg"], "OPTIDX", f_dt, t_dt).get("data", dict())
+    raw_ce = api.intraday_minute_data(str(pair["ce_id"]), cfg["seg"], "OPTIDX", f_dt, t_dt)
+    raw_pe = api.intraday_minute_data(str(pair["pe_id"]), cfg["seg"], "OPTIDX", f_dt, t_dt)
+    ce_r = raw_ce.get("data", dict()) if isinstance(raw_ce, dict) and isinstance(raw_ce.get("data"), dict) else dict()
+    pe_r = raw_pe.get("data", dict()) if isinstance(raw_pe, dict) and isinstance(raw_pe.get("data"), dict) else dict()
+
     n = min(len(ce_r.get("close", list())), len(pe_r.get("close", list())))
 
     bars = list()
@@ -443,7 +455,10 @@ def refresh_bars_and_signals():
         po, ph, pl, pc, pv = float(pe_r["open"][i]), float(pe_r["high"][i]), float(pe_r["low"][i]), float(pe_r["close"][i]), float(pe_r["volume"][i] or 1)
         bars.append({"t": ts, "co": co, "ch": ch, "cl": cl, "cc": cc, "cv": cv, "po": po, "ph": ph, "pl": pl, "pc": pc, "pv": pv, "ce_ts": 0.0, "pe_ts": 0.0})
 
-    q = api.quote_data(securities={cfg["idx_exch"]: [int(cfg["spot_id"])], cfg["seg"]: [int(pair["ce_id"]), int(pair["pe_id"])]}).get("data", dict()).get("data", dict())
+    #q = api.quote_data(securities={cfg["idx_exch"]: [int(cfg["spot_id"])], cfg["seg"]: [int(pair["ce_id"]), int(pair["pe_id"])]}).get("data", dict()).get("data", dict())
+    raw_q = api.quote_data(securities={cfg["idx_exch"]: [int(cfg["spot_id"])], cfg["seg"]: [int(pair["ce_id"]), int(pair["pe_id"])]})
+    q = raw_q.get("data", dict()).get("data", dict()) if isinstance(raw_q, dict) and isinstance(raw_q.get("data"), dict) else dict()
+    
     sp_live = float(q.get(cfg["idx_exch"], dict()).get(cfg["spot_id"], dict()).get("last_price", 0) or state["spot"])
     ce_live = float(q.get(cfg["seg"], dict()).get(str(pair["ce_id"]), dict()).get("last_price", 0) or (bars[-1]["cc"] if bars else pair["ce_ltp"]))
     pe_live = float(q.get(cfg["seg"], dict()).get(str(pair["pe_id"]), dict()).get("last_price", 0) or (bars[-1]["pc"] if bars else pair["pe_ltp"]))
@@ -1214,11 +1229,19 @@ HTML += """
     document.getElementById('peKpi').innerText = 'Rs ' + d.pe_ltp.toFixed(2) + ' / Rs ' + d.sig.pe_mid.toFixed(2);
 
     const es = document.getElementById('exp'), ss = document.getElementById('st');
-    if(d.expiries.length && es.options.length !== d.expiries.length) es.innerHTML = d.expiries.map(x=>'<option>'+x+'</option>').join('');
+    const expKey = d.expiries.join(',');
+    if(d.expiries.length && es.dataset.k !== expKey){
+      es.dataset.k = expKey;
+      es.innerHTML = d.expiries.map(x=>'<option>'+x+'</option>').join('');
+    }
     if(d.selected_exp && document.activeElement !== es) es.value = d.selected_exp;
-    if(d.strikes.length && ss.options.length !== d.strikes.length) ss.innerHTML = d.strikes.map(x=>'<option>'+x+'</option>').join('');
-    if(d.selected_strike && document.activeElement !== ss) ss.value = String(d.selected_strike);
 
+    const stKey = d.strikes.join(',');
+    if(d.strikes.length && ss.dataset.k !== stKey){
+      ss.dataset.k = stKey;
+      ss.innerHTML = d.strikes.map(x=>'<option>'+x+'</option>').join('');
+    }
+    if(d.selected_strike && document.activeElement !== ss) ss.value = String(d.selected_strike);
 
     document.getElementById('pnlBody').innerHTML = (p.history||new Array()).map(t=>'<tr><td>'+t.in_t+'->'+t.out_t+'</td><td><b>'+t.side+'</b></td><td style="color:#f59e0b">Rs '+t.sl_px+' ('+t.sl_p+'p)</td><td>Rs '+t.in_px+'->Rs '+t.out_px+'</td><td style="color:'+(t.pts>=0?'#10b981':'#ef4444')+'"><b>'+(t.pts>=0?'+':'')+t.pts+'</b></td><td style="color:'+(t.rs>=0?'#10b981':'#ef4444')+'"><b>Rs '+t.rs+'</b></td><td>'+t.tag+'</td></tr>').join('');
     document.getElementById('pills').innerHTML = (d.sig.pills||new Array()).map(x=>'<span class="pill" style="background:'+x.clr+'">'+x.t+' - '+x.txt+'</span>').join('');
