@@ -199,8 +199,9 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
         if i == 0:
             continue
 
-        ce_dom = (ce_ts - pe_ts >= 35.0) and (cc > ce_vw * 1.04) and (cc > co) and (cc > pc * 1.30) and (cc > ce_mid)
-        pe_dom = (pe_ts - ce_ts >= 35.0) and (pc > pe_vw * 1.04) and (pc > po) and (pc > cc * 1.30) and (pc > pe_mid)
+        # Dominant Leg & Every Clean TS Zero-Crossover Dot (No ORB Mid / 1.30x Price Cap Blocking TS Crossovers)
+        ce_dom = (ce_ts - pe_ts >= 30.0) and (cc > ce_vw * 1.02) and (cc > co)
+        pe_dom = (pe_ts - ce_ts >= 30.0) and (pc > pe_vw * 1.02) and (pc > po)
 
         p1_ce = ce_dom and (ce_c_h[-2] <= pe_c_h[-2]) and (cc > pc)
         p1_pe = pe_dom and (pe_c_h[-2] <= ce_c_h[-2]) and (pc > cc)
@@ -211,10 +212,12 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
         p3_ce = ce_dom and (max(pe_ts_h[max(0, i-8):i]) >= 65.0) and (pe_ts < pe_ts_h[-2] - 10.0)
         p3_pe = pe_dom and (max(ce_ts_h[max(0, i-8):i]) >= 65.0) and (ce_ts < ce_ts_h[-2] - 10.0)
 
-        ts_zero_ce = (ce_ts_h[-2] <= 10.0 < ce_ts) and (ce_ts - pe_ts >= 35.0) and (cc > ce_vw * 1.04) and (cc > co) and (cc > pc * 1.30) and (cc > ce_mid)
-        ts_zero_pe = (pe_ts_h[-2] <= 10.0 < pe_ts) and (pe_ts - ce_ts >= 35.0) and (pc > pe_vw * 1.04) and (pc > po) and (pc > cc * 1.30) and (pc > pe_mid)
-        p4_ce = ts_zero_ce or (ce_dom and (ce_ts_h[-2] <= pe_ts_h[-2]) and (ce_ts > pe_ts) and (ce_ts > 20.0))
-        p4_pe = ts_zero_pe or (pe_dom and (pe_ts_h[-2] <= ce_ts_h[-2]) and (pe_ts > ce_ts) and (pe_ts > 20.0))
+        # Fires on EVERY TS Zero-Line Crossover (0.0 Cross with >= 25 TS Spread & Above VWAP)
+        ts_zero_ce = (ce_ts_h[-2] <= 0.0 < ce_ts) and (ce_ts - pe_ts >= 25.0) and (cc > ce_vw) and (cc > co)
+        ts_zero_pe = (pe_ts_h[-2] <= 0.0 < pe_ts) and (pe_ts - ce_ts >= 25.0) and (pc > pe_vw) and (pc > po)
+        p4_ce = ts_zero_ce or (ce_dom and (ce_ts_h[-2] <= pe_ts_h[-2]) and (ce_ts > pe_ts) and (ce_ts > 15.0))
+        p4_pe = ts_zero_pe or (pe_dom and (pe_ts_h[-2] <= ce_ts_h[-2]) and (pe_ts > ce_ts) and (pe_ts > 15.0))
+
 
         ce_lvl = orb_ok and ((ce_mid > 0 and (cl <= ce_mid * 1.015 or ce_c_h[-2] <= ce_mid) and cc > ce_mid) or (cl <= ce_poc * 1.015 and cc > ce_poc))
         pe_lvl = orb_ok and ((pe_mid > 0 and (pl <= pe_mid * 1.015 or pe_c_h[-2] <= pe_mid) and pc > pe_mid) or (pl <= pe_poc * 1.015 and pc > pe_poc))
@@ -269,7 +272,9 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
 
             orb_200_hit = (ch >= t200)
             sl_hit = (cl <= sl_px) and (bars_held >= 2)
-            vw_brk = (not scalp_mode) and (bars_held >= 4) and ((cc < ce_vw and ce_ts <= 0) or (pc > cc * 1.03 and pe_ts > 0))
+            #vw_brk = (not scalp_mode) and (bars_held >= 4) and ((cc < ce_vw and ce_ts <= 0) or (pc > cc * 1.03 and pe_ts > 0))
+            vw_brk = (not scalp_mode) and (bars_held >= 3) and ((cc < ce_vw and ce_ts <= 0) or ts_zero_pe)
+            
             if eod_exit or orb_200_hit or sl_hit or vw_brk:
                 ex_px = t200 if orb_200_hit else (sl_px if sl_hit else cc)
                 hit_lvl = "200%" if peak_px >= t200 else ("150%" if peak_px >= t150 else ("100%" if peak_px >= t100 else ("50%" if peak_px >= t50 else "SL")))
@@ -302,7 +307,9 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
 
             orb_200_hit = (ph >= t200)
             sl_hit = (pl <= sl_px) and (bars_held >= 2)
-            vw_brk = (not scalp_mode) and (bars_held >= 4) and ((pc < pe_vw and pe_ts <= 0) or (cc > pc * 1.03 and ce_ts > 0))
+            #vw_brk = (not scalp_mode) and (bars_held >= 4) and ((pc < pe_vw and pe_ts <= 0) or (cc > pc * 1.03 and ce_ts > 0))
+            vw_brk = (not scalp_mode) and (bars_held >= 3) and ((pc < pe_vw and pe_ts <= 0) or ts_zero_ce)
+
             if eod_exit or orb_200_hit or sl_hit or vw_brk:
                 ex_px = t200 if orb_200_hit else (sl_px if sl_hit else pc)
                 hit_lvl = "200%" if peak_px >= t200 else ("150%" if peak_px >= t150 else ("100%" if peak_px >= t100 else ("50%" if peak_px >= t50 else "SL")))
