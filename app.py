@@ -108,9 +108,9 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
     orb_start_m = orb_hr * 60 + orb_min
     orb_end_m   = orb_start_m + orb_per
 
-    max_sl_cap = 28.0 if is_sensex else 15.0
-    min_sl_buf = 10.0 if is_sensex else 6.0
-    
+    max_sl_cap = 42.0 if is_sensex else 15.0
+    min_sl_buf = 12.0 if is_sensex else 6.0
+
     st_hm = state.get("start_hm", "09:15")
     st_mins = (int(st_hm[:2]) * 60 + int(st_hm[3:5])) if len(st_hm) == 5 else 0
 
@@ -199,31 +199,28 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
         if i == 0:
             continue
 
-        # Require Rising TS Momentum (ts >= prev_ts) so Falling-TS Bounces (10:03 CE) Never Fire
-        ce_dom = (ce_ts - pe_ts >= 35.0) and (ce_ts >= ce_ts_h[-2]) and (cc > ce_vw * 1.02) and (cc > co)
-        pe_dom = (pe_ts - ce_ts >= 35.0) and (pe_ts >= pe_ts_h[-2]) and (pc > pe_vw * 1.02) and (pc > po)
+        # Strong Rising TS Confirmation (> 20.0 & Rising) -> Blocks 10:10 NIFTY CALL & 14:00 SENSEX CALL Flickers
+        ce_dom = (ce_ts - pe_ts >= 35.0) and (ce_ts > 20.0) and (ce_ts >= ce_ts_h[-2]) and (cc > ce_vw * 1.02) and (cc > co)
+        pe_dom = (pe_ts - ce_ts >= 35.0) and (pe_ts > 20.0) and (pe_ts >= pe_ts_h[-2]) and (pc > pe_vw * 1.02) and (pc > po)
 
         p1_ce = ce_dom and (ce_c_h[-2] <= pe_c_h[-2]) and (cc > pc)
         p1_pe = pe_dom and (pe_c_h[-2] <= ce_c_h[-2]) and (pc > cc)
 
-        # P2 (TS-UP) & P5 (ORB) Require Strong Active TS Surge (+12/bar & TS > 35) -> Blocks 12:59 PE & 14:00 CE Fakeouts
         p2_ce = ce_dom and (ce_ts > 35.0) and (ce_ts - ce_ts_h[-2] >= 12.0) and (min(ce_ts_h[max(0, i-8):i]) <= -60.0)
         p2_pe = pe_dom and (pe_ts > 35.0) and (pe_ts - pe_ts_h[-2] >= 12.0) and (min(pe_ts_h[max(0, i-8):i]) <= -60.0)
 
         p3_ce = ce_dom and (max(pe_ts_h[max(0, i-8):i]) >= 65.0) and (pe_ts < pe_ts_h[-2] - 10.0)
         p3_pe = pe_dom and (max(ce_ts_h[max(0, i-8):i]) >= 65.0) and (ce_ts < ce_ts_h[-2] - 10.0)
 
-        # Fires on Clean TS Zero-Line Crossovers (09:30 CE, 10:23 PE, 14:10 PE)
-        ts_zero_ce = (ce_ts_h[-2] <= 0.0 < ce_ts) and (ce_ts - pe_ts >= 35.0) and (cc > ce_vw) and (cc > co)
-        ts_zero_pe = (pe_ts_h[-2] <= 0.0 < pe_ts) and (pe_ts - ce_ts >= 35.0) and (pc > pe_vw) and (pc > po)
-        p4_ce = ts_zero_ce or (ce_dom and (ce_ts_h[-2] <= pe_ts_h[-2]) and (ce_ts > pe_ts) and (ce_ts > 20.0))
-        p4_pe = ts_zero_pe or (pe_dom and (pe_ts_h[-2] <= ce_ts_h[-2]) and (pe_ts > ce_ts) and (pe_ts > 20.0))
+        ts_zero_ce = (ce_ts_h[-2] <= 5.0) and (ce_ts > 20.0) and (ce_ts - pe_ts >= 35.0) and (cc > ce_vw * 1.02) and (cc > co)
+        ts_zero_pe = (pe_ts_h[-2] <= 5.0) and (pe_ts > 20.0) and (pe_ts - ce_ts >= 35.0) and (pc > pe_vw * 1.02) and (pc > po)
+        p4_ce = ts_zero_ce or (ce_dom and (ce_ts_h[-2] <= pe_ts_h[-2]) and (ce_ts > pe_ts) and (ce_ts > 25.0))
+        p4_pe = ts_zero_pe or (pe_dom and (pe_ts_h[-2] <= ce_ts_h[-2]) and (pe_ts > ce_ts) and (pe_ts > 25.0))
 
         ce_lvl = orb_ok and ((ce_mid > 0 and (cl <= ce_mid * 1.015 or ce_c_h[-2] <= ce_mid) and cc > ce_mid) or (cl <= ce_poc * 1.015 and cc > ce_poc))
         pe_lvl = orb_ok and ((pe_mid > 0 and (pl <= pe_mid * 1.015 or pe_c_h[-2] <= pe_mid) and pc > pe_mid) or (pl <= pe_poc * 1.015 and pc > pe_poc))
         p5_ce = ce_dom and (ce_ts > 35.0) and (ce_ts - ce_ts_h[-2] >= 12.0) and ce_lvl and (i - last_act >= 6)
         p5_pe = pe_dom and (pe_ts > 35.0) and (pe_ts - pe_ts_h[-2] >= 12.0) and pe_lvl and (i - last_act >= 6)
-
 
         if is_confirmed and sess_ok and active_dir == 0 and trades_cnt < state["max_trades"]:
             ce_prio = "TS-X" if p4_ce else ("PX-X" if p1_ce else ("TS-UP" if p2_ce else ("TS-DN" if p3_ce else ("ORB" if p5_ce else ""))))
@@ -270,16 +267,12 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
                 elif peak_px >= t50:
                     sl_px = round(max(sl_px, round(entry_px + ce_orb_rng * 0.25, 2)), 2)
 
-
-            orb_200_hit = (ch >= t200)
             sl_hit = (cl <= sl_px) and (bars_held >= 2)
-            #vw_brk = (not scalp_mode) and (bars_held >= 4) and ((cc < ce_vw and ce_ts <= 0) or (pc > cc * 1.03 and pe_ts > 0))
             vw_brk = (not scalp_mode) and (bars_held >= 3) and ((cc < ce_vw and ce_ts <= 0) or ts_zero_pe)
-            
-            if eod_exit or orb_200_hit or sl_hit or vw_brk:
-                ex_px = t200 if orb_200_hit else (sl_px if sl_hit else cc)
+            if eod_exit or sl_hit or vw_brk:
+                ex_px = sl_px if sl_hit else cc
                 hit_lvl = "200%" if peak_px >= t200 else ("150%" if peak_px >= t150 else ("100%" if peak_px >= t100 else ("50%" if peak_px >= t50 else "SL")))
-                ex_tag = "⏰ 3:15 EXIT" if eod_exit else ("🎯 ORB 200% TGT" if orb_200_hit else (f"🔒 ORB {hit_lvl} TRAIL" if sl_hit and ex_px > entry_px else ("🛑 SWING SL" if sl_hit else "✖ VWAP/TS EXIT")))
+                ex_tag = "⏰ 3:15 EXIT" if eod_exit else (f"🔒 ORB {hit_lvl} TRAIL" if sl_hit and ex_px > entry_px else ("🛑 SWING SL" if sl_hit else "✖ VWAP/TS EXIT"))
                 pts = round(ex_px - entry_px, 2)
                 if mins >= st_mins:
                     closed_trades.append({"in_t": entry_t, "out_t": ts, "side": "CALL", "sl_px": init_sl_px, "sl_p": round(init_sl_px - entry_px, 1), "in_px": entry_px, "out_px": ex_px, "pts": pts, "rs": round(pts * lot_qty, 0), "tag": ex_tag})
@@ -306,15 +299,12 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
                 elif peak_px >= t50:
                     sl_px = round(max(sl_px, round(entry_px + pe_orb_rng * 0.25, 2)), 2)
 
-            orb_200_hit = (ph >= t200)
             sl_hit = (pl <= sl_px) and (bars_held >= 2)
-            #vw_brk = (not scalp_mode) and (bars_held >= 4) and ((pc < pe_vw and pe_ts <= 0) or (cc > pc * 1.03 and ce_ts > 0))
             vw_brk = (not scalp_mode) and (bars_held >= 3) and ((pc < pe_vw and pe_ts <= 0) or ts_zero_ce)
-
-            if eod_exit or orb_200_hit or sl_hit or vw_brk:
-                ex_px = t200 if orb_200_hit else (sl_px if sl_hit else pc)
+            if eod_exit or sl_hit or vw_brk:
+                ex_px = sl_px if sl_hit else pc
                 hit_lvl = "200%" if peak_px >= t200 else ("150%" if peak_px >= t150 else ("100%" if peak_px >= t100 else ("50%" if peak_px >= t50 else "SL")))
-                ex_tag = "⏰ 3:15 EXIT" if eod_exit else ("🎯 ORB 200% TGT" if orb_200_hit else (f"🔒 ORB {hit_lvl} TRAIL" if sl_hit and ex_px > entry_px else ("🛑 SWING SL" if sl_hit else "✖ VWAP/TS EXIT")))
+                ex_tag = "⏰ 3:15 EXIT" if eod_exit else (f"🔒 ORB {hit_lvl} TRAIL" if sl_hit and ex_px > entry_px else ("🛑 SWING SL" if sl_hit else "✖ VWAP/TS EXIT"))
                 pts = round(ex_px - entry_px, 2)
                 if mins >= st_mins:
                     closed_trades.append({"in_t": entry_t, "out_t": ts, "side": "PUT", "sl_px": init_sl_px, "sl_p": round(init_sl_px - entry_px, 1), "in_px": entry_px, "out_px": ex_px, "pts": pts, "rs": round(pts * lot_qty, 0), "tag": ex_tag})
@@ -369,6 +359,8 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
         "pills": list(reversed(pills)), "markers": markers
     }
     return sig_obj, pnl_obj
+
+
 
 def load_chain_and_bars(idx_name, req_exp="", req_strike=0, reset_rotation=True):
     api = dhan_client["api"]
