@@ -705,6 +705,7 @@ HTML = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport"
     <button onclick="doAuth()">Sign Up / Enter Terminal</button>
   </div>
 </div>
+"""
 HTML += '<div id="tip"></div>'
 HTML += '<div id="modeStrip" class="mode-strip" style="background:#1e3a8a;color:#dbeafe">'
 HTML += '<span id="modeLabel">PAPER TRADE MODE - SIMULATED P&L ONLY (NO REAL ORDERS)</span>'
@@ -1181,8 +1182,9 @@ HTML += """
     draw(d);
   }catch(e){}
 }
-"""
 setInterval(poll, 1500);
+"""
+
 HTML += '<' + '/script><' + '/body><' + '/html>'
 
 @app.route("/")
