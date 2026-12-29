@@ -197,8 +197,9 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
         if i == 0:
             continue
 
-        ce_dom = (ce_ts - pe_ts >= 35.0) and (cc > ce_vw * 1.04) and (cc > co) and (cc > pc * 1.15) and (cc > ce_mid)
-        pe_dom = (pe_ts - ce_ts >= 35.0) and (pc > pe_vw * 1.04) and (pc > po) and (pc > cc * 1.15) and (pc > pe_mid)
+
+        ce_dom = (ce_ts - pe_ts >= 35.0) and (cc > ce_vw * 1.04) and (cc > co) and (cc > pc * 1.30) and (cc > ce_mid)
+        pe_dom = (pe_ts - ce_ts >= 35.0) and (pc > pe_vw * 1.04) and (pc > po) and (pc > cc * 1.30) and (pc > pe_mid)
 
         p1_ce = ce_dom and (ce_c_h[-2] <= pe_c_h[-2]) and (cc > pc)
         p1_pe = pe_dom and (pe_c_h[-2] <= ce_c_h[-2]) and (pc > cc)
@@ -212,8 +213,9 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
         #ts_zero_ce = (ce_ts_h[-2] <= 10.0 < ce_ts) and (ce_ts - pe_ts >= 25.0) and (cc > ce_vw * 1.02) and (cc > co) and (cc > pc * 1.05) and (cc > ce_mid)
         #ts_zero_pe = (pe_ts_h[-2] <= 10.0 < pe_ts) and (pe_ts - ce_ts >= 25.0) and (pc > pe_vw * 1.02) and (pc > po) and (pc > cc * 1.05) and (pc > pe_mid)
         
-        ts_zero_ce = (ce_ts_h[-2] <= 10.0 < ce_ts) and (ce_ts - pe_ts >= 35.0) and (cc > ce_vw * 1.04) and (cc > co) and (cc > pc * 1.15) and (cc > ce_mid)
-        ts_zero_pe = (pe_ts_h[-2] <= 10.0 < pe_ts) and (pe_ts - ce_ts >= 35.0) and (pc > pe_vw * 1.04) and (pc > po) and (pc > cc * 1.15) and (pc > pe_mid)
+       
+        ts_zero_ce = (ce_ts_h[-2] <= 10.0 < ce_ts) and (ce_ts - pe_ts >= 35.0) and (cc > ce_vw * 1.04) and (cc > co) and (cc > pc * 1.30) and (cc > ce_mid)
+        ts_zero_pe = (pe_ts_h[-2] <= 10.0 < pe_ts) and (pe_ts - ce_ts >= 35.0) and (pc > pe_vw * 1.04) and (pc > po) and (pc > cc * 1.30) and (pc > pe_mid)
 
         
         p4_ce = ts_zero_ce or (ce_dom and (ce_ts_h[-2] <= pe_ts_h[-2]) and (ce_ts > pe_ts) and (ce_ts > 20.0))
@@ -269,11 +271,13 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
                     active_dir = 0; last_act = i
             else:
                 gain_p = peak_px - entry_px
-                if gain_p >= (60.0 if is_sensex else 25.0):
+                if gain_p >= (55.0 if is_sensex else 22.0):
                     if ce_ts > 40.0:
-                        sl_px = round(max(sl_px, entry_px + (5.0 if is_sensex else 2.0)), 2)
+                        sl_px = round(max(sl_px, entry_px + (30.0 if is_sensex else 12.0)), 2)
                     else:
                         sl_px = round(max(sl_px, entry_px + (gain_p * 0.50)), 2)
+
+                        
 
                 sl_hit = (cl <= sl_px) and (bars_held >= 2)
                 vw_brk = (bars_held >= 4) and ((cc < ce_vw and ce_ts <= 0) or (pc > cc * 1.03 and pe_ts > 0))
@@ -306,11 +310,12 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
                     active_dir = 0; last_act = i
             else:
                 gain_p = peak_px - entry_px
-                if gain_p >= (60.0 if is_sensex else 25.0):
+                if gain_p >= (55.0 if is_sensex else 22.0):
                     if pe_ts > 40.0:
-                        sl_px = round(max(sl_px, entry_px + (5.0 if is_sensex else 2.0)), 2)
+                        sl_px = round(max(sl_px, entry_px + (30.0 if is_sensex else 12.0)), 2)
                     else:
                         sl_px = round(max(sl_px, entry_px + (gain_p * 0.50)), 2)
+
 
                 sl_hit = (pl <= sl_px) and (bars_held >= 2)
                 vw_brk = (bars_held >= 4) and ((pc < pe_vw and pe_ts <= 0) or (cc > pc * 1.03 and ce_ts > 0))
