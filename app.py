@@ -264,13 +264,14 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
                     active_dir = 0; last_act = i
             else:
                 gain_p = peak_px - entry_px
-                if gain_p >= (60.0 if is_sensex else 25.0):
-                    if ce_ts > 40.0:
-                        sl_px = round(max(sl_px, entry_px + (5.0 if is_sensex else 2.0)), 2)
-                    else:
-                        sl_px = round(max(sl_px, entry_px + (gain_p * 0.50)), 2)
+                if gain_p >= (50.0 if is_sensex else 20.0):
+                    sl_px = round(max(sl_px, entry_px + (30.0 if is_sensex else 12.0)), 2)
+                elif gain_p >= (30.0 if is_sensex else 12.0):
+                    sl_px = round(max(sl_px, entry_px + (15.0 if is_sensex else 6.0)), 2)
+                if gain_p >= (60.0 if is_sensex else 25.0) and ce_ts <= 40.0:
+                    sl_px = round(max(sl_px, entry_px + (gain_p * 0.50)), 2)
                 sl_hit = (cl <= sl_px) and (bars_held >= 2)
-                vw_brk = (bars_held >= 4) and (cc < ce_vw) and (ce_ts < 0)
+                vw_brk = (bars_held >= 4) and ((cc < ce_vw and ce_ts <= 0) or (pc > cc * 1.03 and pe_ts > 0))
                 if eod_exit or sl_hit or vw_brk:
                     ex_px = sl_px if sl_hit else cc
                     ex_tag = "⏰ 3:15 EXIT" if eod_exit else ("🛑 TRAIL/SWING SL" if sl_hit else "✖ VWAP/TS EXIT")
@@ -300,13 +301,14 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
                     active_dir = 0; last_act = i
             else:
                 gain_p = peak_px - entry_px
-                if gain_p >= (60.0 if is_sensex else 25.0):
-                    if pe_ts > 40.0:
-                        sl_px = round(max(sl_px, entry_px + (5.0 if is_sensex else 2.0)), 2)
-                    else:
-                        sl_px = round(max(sl_px, entry_px + (gain_p * 0.50)), 2)
+                if gain_p >= (50.0 if is_sensex else 20.0):
+                    sl_px = round(max(sl_px, entry_px + (30.0 if is_sensex else 12.0)), 2)
+                elif gain_p >= (30.0 if is_sensex else 12.0):
+                    sl_px = round(max(sl_px, entry_px + (15.0 if is_sensex else 6.0)), 2)
+                if gain_p >= (60.0 if is_sensex else 25.0) and pe_ts <= 40.0:
+                    sl_px = round(max(sl_px, entry_px + (gain_p * 0.50)), 2)
                 sl_hit = (pl <= sl_px) and (bars_held >= 2)
-                vw_brk = (bars_held >= 4) and (pc < pe_vw) and (pe_ts < 0)
+                vw_brk = (bars_held >= 4) and ((pc < pe_vw and pe_ts <= 0) or (cc > pc * 1.03 and ce_ts > 0))
                 if eod_exit or sl_hit or vw_brk:
                     ex_px = sl_px if sl_hit else pc
                     ex_tag = "⏰ 3:15 EXIT" if eod_exit else ("🛑 TRAIL/SWING SL" if sl_hit else "✖ VWAP/TS EXIT")
@@ -351,7 +353,6 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
         "history": hist_rows
     }
 
-
     sig_obj = {
         "status": st_txt, "bg": st_bg, "dir": active_dir, "trades": trades_cnt,
         "entry": round(entry_px, 2), "sl": round(sl_px, 2), "sl_pts": sl_diff_pts,
@@ -362,6 +363,7 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
         "pills": list(reversed(pills)), "markers": markers
     }
     return sig_obj, pnl_obj
+
 def load_chain_and_bars(idx_name, req_exp="", req_strike=0, reset_rotation=True):
     api = dhan_client["api"]
     if not api:
