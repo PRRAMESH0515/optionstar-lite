@@ -232,8 +232,11 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
        # p5_ce = ce_dom and (ce_ts > 35.0) and (ce_ts - ce_ts_h[-2] >= 12.0) and ce_lvl and (i - last_act >= 6)
        # p5_pe = pe_dom and (pe_ts > 35.0) and (pe_ts - pe_ts_h[-2] >= 12.0) and pe_lvl and (i - last_act >= 6)
 
-        orb_brk_ce = orb_ok and (mins <= orb_end_m + 5) and (use_ce_hi > 0) and (cc > use_ce_hi) and (ce_ts > 50.0) and (ce_ts - pe_ts >= 50.0) and ce_lead_ok
-        orb_brk_pe = orb_ok and (mins <= orb_end_m + 5) and (use_pe_hi > 0) and (pc > use_pe_hi) and (pe_ts > 50.0) and (pe_ts - ce_ts >= 50.0) and pe_lead_ok
+        #orb_brk_ce = orb_ok and (mins <= orb_end_m + 5) and (use_ce_hi > 0) and (cc > use_ce_hi) and (ce_ts > 50.0) and (ce_ts - pe_ts >= 50.0) and ce_lead_ok
+        #orb_brk_pe = orb_ok and (mins <= orb_end_m + 5) and (use_pe_hi > 0) and (pc > use_pe_hi) and (pe_ts > 50.0) and (pe_ts - ce_ts >= 50.0) and pe_lead_ok
+        orb_brk_ce = orb_ok and (mins <= orb_end_m + 1) and (ce_mid > 0) and (cc > ce_mid) and (ce_ts > 50.0) and (ce_ts - pe_ts >= 50.0) and ce_lead_ok
+        orb_brk_pe = orb_ok and (mins <= orb_end_m + 1) and (pe_mid > 0) and (pc > pe_mid) and (pe_ts > 50.0) and (pe_ts - ce_ts >= 50.0) and pe_lead_ok
+        
         p5_ce = orb_brk_ce or (ce_dom and (ce_ts > 35.0) and (ce_ts - ce_ts_h[-2] >= 12.0) and ce_lvl and (i - last_act >= 6))
         p5_pe = orb_brk_pe or (pe_dom and (pe_ts > 35.0) and (pe_ts - pe_ts_h[-2] >= 12.0) and pe_lvl and (i - last_act >= 6))
         
