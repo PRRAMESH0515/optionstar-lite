@@ -204,8 +204,12 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
             continue
 
         # STR (Option Strength Divergence): Prevents false entries during choppy CE==PE convergence (09:55 & 10:10)
-        ce_str_ok = (ce_ts - pe_ts >= 18.0) and (cc > ce_vw * 1.01) and (cc > co)
-        pe_str_ok = (pe_ts - ce_ts >= 18.0) and (pc > pe_vw * 1.01) and (pc > po)
+        #ce_str_ok = (ce_ts - pe_ts >= 18.0) and (cc > ce_vw * 1.01) and (cc > co)
+        #pe_str_ok = (pe_ts - ce_ts >= 18.0) and (pc > pe_vw * 1.01) and (pc > po)
+        
+        ce_str_ok = (ce_ts - pe_ts >= 18.0) and (cc > ce_vw * 1.01) and (cc > co) and (cc > pc or pc < pe_vw)
+        pe_str_ok = (pe_ts - ce_ts >= 18.0) and (pc > pe_vw * 1.01) and (pc > po) and (pc > cc or cc < ce_vw)
+
 
         # Fresh TS Zero-Crossover Dot (Matches 09:28 BUY CE & 10:15 BUY PE in ZonalEdge!)
         ts_zero_ce = (ce_ts_h[-2] <= 0.0 < ce_ts) and (cc > ce_vw) and (cc > co)
@@ -272,14 +276,18 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
                     pills.append({"t": ts, "txt": f"{ex_tag} @ ₹{ex_px:.2f} ({pts:+.1f})", "clr": "#16a34a" if pts >= 0 else "#dc2626"})
                     markers.append({"idx": i, "px": ex_px, "lbl": f"✖ {pts:+.0f}", "clr": "#eab308", "above": True, "entry": entry_px, "sl": sl_px, "t": ts})
                     active_dir = 0; last_act = i
+
             else:
                 gain_p = peak_px - entry_px
-                if gain_p >= (80.0 if is_sensex else 30.0):
-                    sl_px = round(max(sl_px, entry_px + gain_p * 0.65), 2)
-                elif gain_p >= (45.0 if is_sensex else 18.0):
-                    sl_px = round(max(sl_px, entry_px + (5.0 if is_sensex else 2.0)), 2)
+                # While TS > 60 (Strong Trend), protect below Option VWAP so pullbacks (like 10:46 & 11:24) never shake out!
+                if gain_p >= (45.0 if is_sensex else 18.0):
+                   if ce_ts > 60.0:
+                       sl_px = round(max(sl_px, min(entry_px, ce_vw * 0.96)), 2)
+                   else:
+                       sl_px = round(max(sl_px, entry_px + gain_p * 0.65), 2)
                 sl_hit = (cl <= sl_px) and (bars_held >= 2)
                 vw_brk = (bars_held >= 4) and (cc < ce_vw) and (ce_ts < 0)
+                
                 if eod_exit or sl_hit or vw_brk:
                     ex_px = sl_px if sl_hit else cc
                     ex_tag = "⏰ 3:15 EXIT" if eod_exit else ("🛑 TRAIL/SWING SL" if sl_hit else "✖ VWAP/TS EXIT")
@@ -309,12 +317,14 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
                     active_dir = 0; last_act = i
             else:
                 gain_p = peak_px - entry_px
-                if gain_p >= (80.0 if is_sensex else 30.0):
-                    sl_px = round(max(sl_px, entry_px + gain_p * 0.65), 2)
-                elif gain_p >= (45.0 if is_sensex else 18.0):
-                    sl_px = round(max(sl_px, entry_px + (5.0 if is_sensex else 2.0)), 2)
-                sl_hit = (pl <= sl_px) and (bars_held >= 2)
-                vw_brk = (bars_held >= 4) and (pc < pe_vw) and (pe_ts < 0)
+                # While TS > 60 (Strong Trend), protect below Option VWAP so pullbacks (like 10:46 & 11:24) never shake out!
+                if gain_p >= (45.0 if is_sensex else 18.0):
+                   if ce_ts > 60.0:
+                       sl_px = round(max(sl_px, min(entry_px, ce_vw * 0.96)), 2)
+                   else:
+                       sl_px = round(max(sl_px, entry_px + gain_p * 0.65), 2)
+                sl_hit = (cl <= sl_px) and (bars_held >= 2)
+                vw_brk = (bars_held >= 4) and (cc < ce_vw) and (ce_ts < 0)
                 if eod_exit or sl_hit or vw_brk:
                     ex_px = sl_px if sl_hit else pc
                     ex_tag = "⏰ 3:15 EXIT" if eod_exit else ("🛑 TRAIL/SWING SL" if sl_hit else "✖ VWAP/TS EXIT")
