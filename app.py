@@ -201,8 +201,8 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
         #ce_dom = (ce_ts - pe_ts >= 20.0) and (cc > ce_vw * 1.01) and (cc > co) and (cc > pc or pc < pe_vw)
         #pe_dom = (pe_ts - ce_ts >= 20.0) and (pc > pe_vw * 1.01) and (pc > po) and (pc > cc or cc < ce_vw)
         
-        ce_dom = (ce_ts - pe_ts >= 20.0) and (cc > ce_vw * 1.01) and (cc > co) and (cc > pc)
-        pe_dom = (pe_ts - ce_ts >= 20.0) and (pc > pe_vw * 1.01) and (pc > po) and (pc > cc)
+        ce_dom = (ce_ts - pe_ts >= 25.0) and (cc > ce_vw * 1.01) and (cc > co) and (cc > pc * 1.05) and (cc > ce_mid)
+        pe_dom = (pe_ts - ce_ts >= 25.0) and (pc > pe_vw * 1.01) and (pc > po) and (pc > cc * 1.05) and (pc > pe_mid)
 
         # Priority 1: Price Crossover
         p1_ce = ce_dom and (ce_c_h[-2] <= pe_c_h[-2]) and (cc > pc)
@@ -219,8 +219,11 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
         # Priority 4: TrendScalper Zero Crossover / Cross Above Zero -> DOUBLE STRONG
         #ts_zero_ce = (ce_ts_h[-2] <= 0.0 < ce_ts) and (cc > ce_vw) and (cc > co) and (cc > pc or pc < pe_vw)
         #ts_zero_pe = (pe_ts_h[-2] <= 0.0 < pe_ts) and (pc > pe_vw) and (pc > po) and (pc > cc or cc < ce_vw)
-        ts_zero_ce = (ce_ts_h[-2] <= 0.0 < ce_ts) and (cc > ce_vw) and (cc > co) and (cc > pc)
-        ts_zero_pe = (pe_ts_h[-2] <= 0.0 < pe_ts) and (pc > pe_vw) and (pc > po) and (pc > cc)
+        #ts_zero_ce = (ce_ts_h[-2] <= 0.0 < ce_ts) and (cc > ce_vw) and (cc > co) and (cc > pc)
+        #ts_zero_pe = (pe_ts_h[-2] <= 0.0 < pe_ts) and (pc > pe_vw) and (pc > po) and (pc > cc)
+
+        ts_zero_ce = (ce_ts_h[-2] <= 0.0 < ce_ts) and (cc > ce_vw) and (cc > co) and (cc > pc * 1.05) and (cc > ce_mid)
+        ts_zero_pe = (pe_ts_h[-2] <= 0.0 < pe_ts) and (pc > pe_vw) and (pc > po) and (pc > cc * 1.05) and (pc > pe_mid)
         
         p4_ce = ts_zero_ce or (ce_dom and (ce_ts_h[-2] <= pe_ts_h[-2]) and (ce_ts > pe_ts) and (ce_ts > 0))
         p4_pe = ts_zero_pe or (pe_dom and (pe_ts_h[-2] <= ce_ts_h[-2]) and (pe_ts > ce_ts) and (pe_ts > 0))
@@ -273,7 +276,7 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
             else:
                 gain_p = peak_px - entry_px
                 if gain_p >= (60.0 if is_sensex else 25.0):
-                    if ce_ts > 40.0:
+                    if pe_ts > 40.0:
                         sl_px = round(max(sl_px, entry_px + (5.0 if is_sensex else 2.0)), 2)
                     else:
                         sl_px = round(max(sl_px, entry_px + (gain_p * 0.50)), 2)
