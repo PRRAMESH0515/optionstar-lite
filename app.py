@@ -108,7 +108,6 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
     orb_start_m = orb_hr * 60 + orb_min
     orb_end_m   = orb_start_m + orb_per
 
-    lock_cush  = round(user_scalp * 0.25, 2)
     max_sl_cap = 55.0 if is_sensex else 22.0
     min_sl_buf = 10.0 if is_sensex else 6.0
 
@@ -121,6 +120,7 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
     alpha = 2.0 / 5.0
 
     ce_orb_hi = ce_orb_lo = pe_orb_hi = pe_orb_lo = 0.0
+    ce_orb_rng = pe_orb_rng = user_scalp
     ce_c_h, pe_c_h, ce_l_h, pe_l_h, ce_ts_h, pe_ts_h = list(), list(), list(), list(), list(), list()
 
     active_dir = 0
@@ -134,7 +134,7 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
     markers = list()
     closed_trades = list()
     last_idx = len(bars) - 1
-    win_key = f"{orb_hr}:{orb_min}:{orb_per}"
+    win_key = f"{state.get('selected_exp', '')}:{orb_hr}:{orb_min}:{orb_per}"
     today_iso = datetime.now(IST).strftime("%Y-%m-%d")
 
     for i, b in enumerate(bars):
@@ -174,6 +174,8 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
 
         ce_mid = round((use_ce_hi + use_ce_lo) / 2.0, 2) if use_ce_hi > 0 else 0.0
         pe_mid = round((use_pe_hi + use_pe_lo) / 2.0, 2) if use_pe_hi > 0 else 0.0
+        ce_orb_rng = round(max(use_ce_hi - use_ce_lo, user_scalp), 2) if use_ce_hi > 0 else user_scalp
+        pe_orb_rng = round(max(use_pe_hi - use_pe_lo, user_scalp), 2) if use_pe_hi > 0 else user_scalp
 
         sum_ce_pv += ((ch + cl + cc) / 3.0) * cv; sum_ce_v += cv
         ce_vw = sum_ce_pv / sum_ce_v
@@ -197,7 +199,6 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
         if i == 0:
             continue
 
-
         ce_dom = (ce_ts - pe_ts >= 35.0) and (cc > ce_vw * 1.04) and (cc > co) and (cc > pc * 1.30) and (cc > ce_mid)
         pe_dom = (pe_ts - ce_ts >= 35.0) and (pc > pe_vw * 1.04) and (pc > po) and (pc > cc * 1.30) and (pc > pe_mid)
 
@@ -210,14 +211,8 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
         p3_ce = ce_dom and (max(pe_ts_h[max(0, i-8):i]) >= 65.0) and (pe_ts < pe_ts_h[-2] - 10.0)
         p3_pe = pe_dom and (max(ce_ts_h[max(0, i-8):i]) >= 65.0) and (ce_ts < ce_ts_h[-2] - 10.0)
 
-        #ts_zero_ce = (ce_ts_h[-2] <= 10.0 < ce_ts) and (ce_ts - pe_ts >= 25.0) and (cc > ce_vw * 1.02) and (cc > co) and (cc > pc * 1.05) and (cc > ce_mid)
-        #ts_zero_pe = (pe_ts_h[-2] <= 10.0 < pe_ts) and (pe_ts - ce_ts >= 25.0) and (pc > pe_vw * 1.02) and (pc > po) and (pc > cc * 1.05) and (pc > pe_mid)
-        
-       
         ts_zero_ce = (ce_ts_h[-2] <= 10.0 < ce_ts) and (ce_ts - pe_ts >= 35.0) and (cc > ce_vw * 1.04) and (cc > co) and (cc > pc * 1.30) and (cc > ce_mid)
         ts_zero_pe = (pe_ts_h[-2] <= 10.0 < pe_ts) and (pe_ts - ce_ts >= 35.0) and (pc > pe_vw * 1.04) and (pc > po) and (pc > cc * 1.30) and (pc > pe_mid)
-
-        
         p4_ce = ts_zero_ce or (ce_dom and (ce_ts_h[-2] <= pe_ts_h[-2]) and (ce_ts > pe_ts) and (ce_ts > 20.0))
         p4_pe = ts_zero_pe or (pe_dom and (pe_ts_h[-2] <= ce_ts_h[-2]) and (pe_ts > ce_ts) and (pe_ts > 20.0))
 
@@ -255,93 +250,77 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
         if active_dir == 1:
             peak_px = max(peak_px, ch)
             bars_held = i - last_act
-            if scalp_mode:
-                if peak_px >= entry_px + (user_scalp * 0.6):
-                    sl_px = round(max(sl_px, entry_px + lock_cush), 2)
-                scalp_hit = (ch >= entry_px + user_scalp)
-                sl_hit = (cl <= sl_px) and (bars_held >= 2)
-                if eod_exit or scalp_hit or sl_hit:
-                    ex_px = round(entry_px + user_scalp, 2) if scalp_hit else (sl_px if sl_hit else cc)
-                    ex_tag = "⏰ 3:15 EXIT" if eod_exit else (f"💰 +{user_scalp:g} PT SCALP" if scalp_hit else "🛑 SWING SL EXIT")
-                    pts = round(ex_px - entry_px, 2)
-                    if mins >= st_mins:
-                        closed_trades.append({"in_t": entry_t, "out_t": ts, "side": "CALL", "sl_px": init_sl_px, "sl_p": round(init_sl_px - entry_px, 1), "in_px": entry_px, "out_px": ex_px, "pts": pts, "rs": round(pts * lot_qty, 0), "tag": ex_tag})
-                        pills.append({"t": ts, "txt": f"{ex_tag} @ ₹{ex_px:.2f} ({pts:+.1f})", "clr": "#16a34a" if pts >= 0 else "#dc2626"})
-                    markers.append({"idx": i, "px": ex_px, "lbl": f"✖ {pts:+.0f}", "clr": "#eab308", "above": True, "entry": entry_px, "sl": sl_px, "t": ts})
-                    active_dir = 0; last_act = i
-            else:
-                gain_p = peak_px - entry_px
-                if gain_p >= (55.0 if is_sensex else 22.0):
-                    if ce_ts > 40.0:
-                        sl_px = round(max(sl_px, entry_px + (30.0 if is_sensex else 12.0)), 2)
-                    else:
-                        sl_px = round(max(sl_px, entry_px + (gain_p * 0.50)), 2)
+            t50  = round(entry_px + ce_orb_rng * 0.50, 2)
+            t100 = round(entry_px + ce_orb_rng * 1.00, 2)
+            t150 = round(entry_px + ce_orb_rng * 1.50, 2)
+            t200 = round(entry_px + ce_orb_rng * 2.00, 2)
 
-                        
+            if peak_px >= t150:
+                sl_px = round(max(sl_px, t100), 2)
+            elif peak_px >= t100:
+                sl_px = round(max(sl_px, t50), 2)
+            elif peak_px >= t50:
+                sl_px = round(max(sl_px, round(entry_px + ce_orb_rng * 0.25, 2)), 2)
 
-                sl_hit = (cl <= sl_px) and (bars_held >= 2)
-                vw_brk = (bars_held >= 4) and ((cc < ce_vw and ce_ts <= 0) or (pc > cc * 1.03 and pe_ts > 0))
-                if eod_exit or sl_hit or vw_brk:
-                    ex_px = sl_px if sl_hit else cc
-                    ex_tag = "⏰ 3:15 EXIT" if eod_exit else ("🛑 TRAIL/SWING SL" if sl_hit else "✖ VWAP/TS EXIT")
-                    pts = round(ex_px - entry_px, 2)
-                    if mins >= st_mins:
-                        closed_trades.append({"in_t": entry_t, "out_t": ts, "side": "CALL", "sl_px": init_sl_px, "sl_p": round(init_sl_px - entry_px, 1), "in_px": entry_px, "out_px": ex_px, "pts": pts, "rs": round(pts * lot_qty, 0), "tag": ex_tag})
-                        pills.append({"t": ts, "txt": f"{ex_tag} @ ₹{ex_px:.2f} ({pts:+.1f})", "clr": "#16a34a" if pts >= 0 else "#dc2626"})
-                    markers.append({"idx": i, "px": ex_px, "lbl": f"✖ {pts:+.0f}", "clr": "#eab308", "above": True, "entry": entry_px, "sl": sl_px, "t": ts})
-                    active_dir = 0; is_strong = False; last_act = i
+            orb_200_hit = (ch >= t200)
+            sl_hit = (cl <= sl_px) and (bars_held >= 2)
+            vw_brk = (not scalp_mode) and (bars_held >= 4) and ((cc < ce_vw and ce_ts <= 0) or (pc > cc * 1.03 and pe_ts > 0))
+            if eod_exit or orb_200_hit or sl_hit or vw_brk:
+                ex_px = t200 if orb_200_hit else (sl_px if sl_hit else cc)
+                hit_lvl = "200%" if peak_px >= t200 else ("150%" if peak_px >= t150 else ("100%" if peak_px >= t100 else ("50%" if peak_px >= t50 else "SL")))
+                ex_tag = "⏰ 3:15 EXIT" if eod_exit else ("🎯 ORB 200% TGT" if orb_200_hit else (f"🔒 ORB {hit_lvl} TRAIL" if sl_hit and ex_px > entry_px else ("🛑 SWING SL" if sl_hit else "✖ VWAP/TS EXIT")))
+                pts = round(ex_px - entry_px, 2)
+                if mins >= st_mins:
+                    closed_trades.append({"in_t": entry_t, "out_t": ts, "side": "CALL", "sl_px": init_sl_px, "sl_p": round(init_sl_px - entry_px, 1), "in_px": entry_px, "out_px": ex_px, "pts": pts, "rs": round(pts * lot_qty, 0), "tag": ex_tag})
+                    pills.append({"t": ts, "txt": f"{ex_tag} @ ₹{ex_px:.2f} ({pts:+.1f})", "clr": "#16a34a" if pts >= 0 else "#dc2626"})
+                markers.append({"idx": i, "px": ex_px, "lbl": f"✖ {pts:+.0f}", "clr": "#eab308", "above": True, "entry": entry_px, "sl": sl_px, "t": ts})
+                active_dir = 0; is_strong = False; last_act = i
 
         elif active_dir == -1:
             peak_px = max(peak_px, ph)
             bars_held = i - last_act
-            if scalp_mode:
-                if peak_px >= entry_px + (user_scalp * 0.6):
-                    sl_px = round(max(sl_px, entry_px + lock_cush), 2)
-                scalp_hit = (ph >= entry_px + user_scalp)
-                sl_hit = (pl <= sl_px) and (bars_held >= 2)
-                if eod_exit or scalp_hit or sl_hit:
-                    ex_px = round(entry_px + user_scalp, 2) if scalp_hit else (sl_px if sl_hit else pc)
-                    ex_tag = "⏰ 3:15 EXIT" if eod_exit else (f"💰 +{user_scalp:g} PT SCALP" if scalp_hit else "🛑 SWING SL EXIT")
-                    pts = round(ex_px - entry_px, 2)
-                    if mins >= st_mins:
-                        closed_trades.append({"in_t": entry_t, "out_t": ts, "side": "PUT", "sl_px": init_sl_px, "sl_p": round(init_sl_px - entry_px, 1), "in_px": entry_px, "out_px": ex_px, "pts": pts, "rs": round(pts * lot_qty, 0), "tag": ex_tag})
-                        pills.append({"t": ts, "txt": f"{ex_tag} @ ₹{ex_px:.2f} ({pts:+.1f})", "clr": "#16a34a" if pts >= 0 else "#dc2626"})
-                    markers.append({"idx": i, "px": ex_px, "lbl": f"✖ {pts:+.0f}", "clr": "#eab308", "above": True, "entry": entry_px, "sl": sl_px, "t": ts})
-                    active_dir = 0; last_act = i
-            else:
-                gain_p = peak_px - entry_px
-                if gain_p >= (55.0 if is_sensex else 22.0):
-                    if pe_ts > 40.0:
-                        sl_px = round(max(sl_px, entry_px + (30.0 if is_sensex else 12.0)), 2)
-                    else:
-                        sl_px = round(max(sl_px, entry_px + (gain_p * 0.50)), 2)
+            t50  = round(entry_px + pe_orb_rng * 0.50, 2)
+            t100 = round(entry_px + pe_orb_rng * 1.00, 2)
+            t150 = round(entry_px + pe_orb_rng * 1.50, 2)
+            t200 = round(entry_px + pe_orb_rng * 2.00, 2)
 
+            if peak_px >= t150:
+                sl_px = round(max(sl_px, t100), 2)
+            elif peak_px >= t100:
+                sl_px = round(max(sl_px, t50), 2)
+            elif peak_px >= t50:
+                sl_px = round(max(sl_px, round(entry_px + pe_orb_rng * 0.25, 2)), 2)
 
-                sl_hit = (pl <= sl_px) and (bars_held >= 2)
-                vw_brk = (bars_held >= 4) and ((pc < pe_vw and pe_ts <= 0) or (cc > pc * 1.03 and ce_ts > 0))
-                if eod_exit or sl_hit or vw_brk:
-                    ex_px = sl_px if sl_hit else pc
-                    ex_tag = "⏰ 3:15 EXIT" if eod_exit else ("🛑 TRAIL/SWING SL" if sl_hit else "✖ VWAP/TS EXIT")
-                    pts = round(ex_px - entry_px, 2)
-                    if mins >= st_mins:
-                        closed_trades.append({"in_t": entry_t, "out_t": ts, "side": "PUT", "sl_px": init_sl_px, "sl_p": round(init_sl_px - entry_px, 1), "in_px": entry_px, "out_px": ex_px, "pts": pts, "rs": round(pts * lot_qty, 0), "tag": ex_tag})
-                        pills.append({"t": ts, "txt": f"{ex_tag} @ ₹{ex_px:.2f} ({pts:+.1f})", "clr": "#16a34a" if pts >= 0 else "#dc2626"})
-                    markers.append({"idx": i, "px": ex_px, "lbl": f"✖ {pts:+.0f}", "clr": "#eab308", "above": True, "entry": entry_px, "sl": sl_px, "t": ts})
-                    active_dir = 0; is_strong = False; last_act = i
+            orb_200_hit = (ph >= t200)
+            sl_hit = (pl <= sl_px) and (bars_held >= 2)
+            vw_brk = (not scalp_mode) and (bars_held >= 4) and ((pc < pe_vw and pe_ts <= 0) or (cc > pc * 1.03 and ce_ts > 0))
+            if eod_exit or orb_200_hit or sl_hit or vw_brk:
+                ex_px = t200 if orb_200_hit else (sl_px if sl_hit else pc)
+                hit_lvl = "200%" if peak_px >= t200 else ("150%" if peak_px >= t150 else ("100%" if peak_px >= t100 else ("50%" if peak_px >= t50 else "SL")))
+                ex_tag = "⏰ 3:15 EXIT" if eod_exit else ("🎯 ORB 200% TGT" if orb_200_hit else (f"🔒 ORB {hit_lvl} TRAIL" if sl_hit and ex_px > entry_px else ("🛑 SWING SL" if sl_hit else "✖ VWAP/TS EXIT")))
+                pts = round(ex_px - entry_px, 2)
+                if mins >= st_mins:
+                    closed_trades.append({"in_t": entry_t, "out_t": ts, "side": "PUT", "sl_px": init_sl_px, "sl_p": round(init_sl_px - entry_px, 1), "in_px": entry_px, "out_px": ex_px, "pts": pts, "rs": round(pts * lot_qty, 0), "tag": ex_tag})
+                    pills.append({"t": ts, "txt": f"{ex_tag} @ ₹{ex_px:.2f} ({pts:+.1f})", "clr": "#16a34a" if pts >= 0 else "#dc2626"})
+                markers.append({"idx": i, "px": ex_px, "lbl": f"✖ {pts:+.0f}", "clr": "#eab308", "above": True, "entry": entry_px, "sl": sl_px, "t": ts})
+                active_dir = 0; is_strong = False; last_act = i
 
     last_b = bars[-1]
     open_pts = 0.0
     sl_diff_pts = round(sl_px - entry_px, 1) if active_dir != 0 else 0.0
+    active_rng = ce_orb_rng if active_dir == 1 else pe_orb_rng
+    orb_tgts = [round(entry_px + active_rng * m, 2) for m in (0.50, 1.00, 1.50, 2.00)] if active_dir != 0 else list()
+
     if active_dir == 1:
         open_pts = round(last_b["cc"] - entry_px, 2)
-        st_txt = f"{'🔥 DBL STRONG ' if is_strong else '✅ '}BUY CALL @ ₹{entry_px:.2f} ({open_pts:+.1f}p) | SL ₹{sl_px:.2f} ({sl_diff_pts:+.1f}p)"
+        st_txt = f"{'🔥 DBL STRONG ' if is_strong else '✅ '}BUY CALL @ ₹{entry_px:.2f} ({open_pts:+.1f}p) | SL ₹{sl_px:.2f} | ORB Tgts: 50%:{orb_tgts[0]} · 100%:{orb_tgts[1]} · 150%:{orb_tgts[2]} · 200%:{orb_tgts[3]}"
         st_bg = "#7e22ce" if is_strong else "#059669"
     elif active_dir == -1:
         open_pts = round(last_b["pc"] - entry_px, 2)
-        st_txt = f"{'🔥 DBL STRONG ' if is_strong else '✅ '}BUY PUT @ ₹{entry_px:.2f} ({open_pts:+.1f}p) | SL ₹{sl_px:.2f} ({sl_diff_pts:+.1f}p)"
+        st_txt = f"{'🔥 DBL STRONG ' if is_strong else '✅ '}BUY PUT @ ₹{entry_px:.2f} ({open_pts:+.1f}p) | SL ₹{sl_px:.2f} | ORB Tgts: 50%:{orb_tgts[0]} · 100%:{orb_tgts[1]} · 150%:{orb_tgts[2]} · 200%:{orb_tgts[3]}"
         st_bg = "#7e22ce" if is_strong else "#dc2626"
     else:
-        mode_lbl = f"SCALP {user_scalp:g}PT · SWING SL · ORB {orb_per}m" if scalp_mode else f"GAMMA/TREND · SWING SL · ORB {orb_per}m"
+        mode_lbl = f"ORB TGT 50/100/150/200% · SWING SL · {orb_per}m"
         st_txt = f"⏸ WAIT [{mode_lbl}] · ({trades_cnt}/{state['max_trades']})"
         st_bg = "#334155"
 
@@ -367,7 +346,7 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
         "status": st_txt, "bg": st_bg, "dir": active_dir, "trades": trades_cnt,
         "entry": round(entry_px, 2), "sl": round(sl_px, 2), "sl_pts": sl_diff_pts,
         "peak": round(peak_px, 2), "side": side, "time": entry_t,
-        "ce_mid": ce_mid, "pe_mid": pe_mid,
+        "ce_mid": ce_mid, "pe_mid": pe_mid, "orb_tgts": orb_tgts,
         "ce_vwap": round(ce_vw, 2), "pe_vwap": round(pe_vw, 2),
         "ce_ts": round(ce_ts, 0), "pe_ts": round(pe_ts, 0),
         "pills": list(reversed(pills)), "markers": markers
@@ -472,7 +451,8 @@ def refresh_bars_and_signals():
     now_mins = now_ist.hour * 60 + now_ist.minute
     o_start = o_hr * 60 + o_min
     o_end = o_start + o_per
-    w_key = f"{o_hr}:{o_min}:{o_per}"
+    w_key = f"{state['selected_exp']}:{o_hr}:{o_min}:{o_per}"
+
     with lock:
         lo = state["live_orb"]
         if lo["date"] != d_str or lo["strike"] != int(sel) or lo.get("win_key") != w_key:
@@ -646,6 +626,12 @@ def api_cfg():
             state["sensex_lots"] = max(1, int(d["sensex_lots"] or 1))
         if "strike" in d and int(d["strike"] or 0) > 0:
             state["auto_strike"] = False
+        if "exp" in d and d["exp"]:
+            state["selected_exp"] = str(d["exp"])
+        if "strike" in d and int(d["strike"] or 0) > 0:
+            state["selected_strike"] = int(d["strike"])
+            state["auto_strike"] = False
+           
     if any(k in d for k in ("index", "exp", "strike")):
         threading.Thread(target=load_chain_and_bars, args=(d.get("index", state["index"]), d.get("exp", ""), int(d.get("strike", 0)), True), daemon=True).start()
     elif dhan_client["api"]:
@@ -1229,9 +1215,10 @@ HTML += """
 
     const es = document.getElementById('exp'), ss = document.getElementById('st');
     if(d.expiries.length && es.options.length !== d.expiries.length) es.innerHTML = d.expiries.map(x=>'<option>'+x+'</option>').join('');
-    if(d.selected_exp) es.value = d.selected_exp;
+    if(d.selected_exp && document.activeElement !== es) es.value = d.selected_exp;
     if(d.strikes.length && ss.options.length !== d.strikes.length) ss.innerHTML = d.strikes.map(x=>'<option>'+x+'</option>').join('');
-    if(d.selected_strike) ss.value = String(d.selected_strike);
+    if(d.selected_strike && document.activeElement !== ss) ss.value = String(d.selected_strike);
+
 
     document.getElementById('pnlBody').innerHTML = (p.history||new Array()).map(t=>'<tr><td>'+t.in_t+'->'+t.out_t+'</td><td><b>'+t.side+'</b></td><td style="color:#f59e0b">Rs '+t.sl_px+' ('+t.sl_p+'p)</td><td>Rs '+t.in_px+'->Rs '+t.out_px+'</td><td style="color:'+(t.pts>=0?'#10b981':'#ef4444')+'"><b>'+(t.pts>=0?'+':'')+t.pts+'</b></td><td style="color:'+(t.rs>=0?'#10b981':'#ef4444')+'"><b>Rs '+t.rs+'</b></td><td>'+t.tag+'</td></tr>').join('');
     document.getElementById('pills').innerHTML = (d.sig.pills||new Array()).map(x=>'<span class="pill" style="background:'+x.clr+'">'+x.t+' - '+x.txt+'</span>').join('');
