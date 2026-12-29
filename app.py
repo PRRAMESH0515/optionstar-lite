@@ -108,9 +108,9 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
     orb_start_m = orb_hr * 60 + orb_min
     orb_end_m   = orb_start_m + orb_per
 
-    max_sl_cap = 55.0 if is_sensex else 22.0
+    max_sl_cap = 28.0 if is_sensex else 15.0
     min_sl_buf = 10.0 if is_sensex else 6.0
-
+    
     st_hm = state.get("start_hm", "09:15")
     st_mins = (int(st_hm[:2]) * 60 + int(st_hm[3:5])) if len(st_hm) == 5 else 0
 
@@ -199,30 +199,31 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
         if i == 0:
             continue
 
-        # Dominant Leg & Every Clean TS Zero-Crossover Dot (No ORB Mid / 1.30x Price Cap Blocking TS Crossovers)
-        ce_dom = (ce_ts - pe_ts >= 30.0) and (cc > ce_vw * 1.02) and (cc > co)
-        pe_dom = (pe_ts - ce_ts >= 30.0) and (pc > pe_vw * 1.02) and (pc > po)
+        # Require Rising TS Momentum (ts >= prev_ts) so Falling-TS Bounces (10:03 CE) Never Fire
+        ce_dom = (ce_ts - pe_ts >= 35.0) and (ce_ts >= ce_ts_h[-2]) and (cc > ce_vw * 1.02) and (cc > co)
+        pe_dom = (pe_ts - ce_ts >= 35.0) and (pe_ts >= pe_ts_h[-2]) and (pc > pe_vw * 1.02) and (pc > po)
 
         p1_ce = ce_dom and (ce_c_h[-2] <= pe_c_h[-2]) and (cc > pc)
         p1_pe = pe_dom and (pe_c_h[-2] <= ce_c_h[-2]) and (pc > cc)
 
-        p2_ce = ce_dom and (min(ce_ts_h[max(0, i-8):i]) <= -60.0) and (ce_ts > 0)
-        p2_pe = pe_dom and (min(pe_ts_h[max(0, i-8):i]) <= -60.0) and (pe_ts > 0)
+        # P2 (TS-UP) & P5 (ORB) Require Strong Active TS Surge (+12/bar & TS > 35) -> Blocks 12:59 PE & 14:00 CE Fakeouts
+        p2_ce = ce_dom and (ce_ts > 35.0) and (ce_ts - ce_ts_h[-2] >= 12.0) and (min(ce_ts_h[max(0, i-8):i]) <= -60.0)
+        p2_pe = pe_dom and (pe_ts > 35.0) and (pe_ts - pe_ts_h[-2] >= 12.0) and (min(pe_ts_h[max(0, i-8):i]) <= -60.0)
 
         p3_ce = ce_dom and (max(pe_ts_h[max(0, i-8):i]) >= 65.0) and (pe_ts < pe_ts_h[-2] - 10.0)
         p3_pe = pe_dom and (max(ce_ts_h[max(0, i-8):i]) >= 65.0) and (ce_ts < ce_ts_h[-2] - 10.0)
 
-        # Fires on EVERY TS Zero-Line Crossover (0.0 Cross with >= 25 TS Spread & Above VWAP)
-        ts_zero_ce = (ce_ts_h[-2] <= 0.0 < ce_ts) and (ce_ts - pe_ts >= 25.0) and (cc > ce_vw) and (cc > co)
-        ts_zero_pe = (pe_ts_h[-2] <= 0.0 < pe_ts) and (pe_ts - ce_ts >= 25.0) and (pc > pe_vw) and (pc > po)
-        p4_ce = ts_zero_ce or (ce_dom and (ce_ts_h[-2] <= pe_ts_h[-2]) and (ce_ts > pe_ts) and (ce_ts > 15.0))
-        p4_pe = ts_zero_pe or (pe_dom and (pe_ts_h[-2] <= ce_ts_h[-2]) and (pe_ts > ce_ts) and (pe_ts > 15.0))
-
+        # Fires on Clean TS Zero-Line Crossovers (09:30 CE, 10:23 PE, 14:10 PE)
+        ts_zero_ce = (ce_ts_h[-2] <= 0.0 < ce_ts) and (ce_ts - pe_ts >= 35.0) and (cc > ce_vw) and (cc > co)
+        ts_zero_pe = (pe_ts_h[-2] <= 0.0 < pe_ts) and (pe_ts - ce_ts >= 35.0) and (pc > pe_vw) and (pc > po)
+        p4_ce = ts_zero_ce or (ce_dom and (ce_ts_h[-2] <= pe_ts_h[-2]) and (ce_ts > pe_ts) and (ce_ts > 20.0))
+        p4_pe = ts_zero_pe or (pe_dom and (pe_ts_h[-2] <= ce_ts_h[-2]) and (pe_ts > ce_ts) and (pe_ts > 20.0))
 
         ce_lvl = orb_ok and ((ce_mid > 0 and (cl <= ce_mid * 1.015 or ce_c_h[-2] <= ce_mid) and cc > ce_mid) or (cl <= ce_poc * 1.015 and cc > ce_poc))
         pe_lvl = orb_ok and ((pe_mid > 0 and (pl <= pe_mid * 1.015 or pe_c_h[-2] <= pe_mid) and pc > pe_mid) or (pl <= pe_poc * 1.015 and pc > pe_poc))
-        p5_ce = ce_dom and ce_lvl and (i - last_act >= 6)
-        p5_pe = pe_dom and pe_lvl and (i - last_act >= 6)
+        p5_ce = ce_dom and (ce_ts > 35.0) and (ce_ts - ce_ts_h[-2] >= 12.0) and ce_lvl and (i - last_act >= 6)
+        p5_pe = pe_dom and (pe_ts > 35.0) and (pe_ts - pe_ts_h[-2] >= 12.0) and pe_lvl and (i - last_act >= 6)
+
 
         if is_confirmed and sess_ok and active_dir == 0 and trades_cnt < state["max_trades"]:
             ce_prio = "TS-X" if p4_ce else ("PX-X" if p1_ce else ("TS-UP" if p2_ce else ("TS-DN" if p3_ce else ("ORB" if p5_ce else ""))))
