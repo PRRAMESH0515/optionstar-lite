@@ -335,6 +335,12 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
 
     realized_pts = round(sum(t["pts"] for t in closed_trades), 2)
     net_pts = round(realized_pts + open_pts, 2)
+    hist_rows = list(reversed(closed_trades))
+    if active_dir == 1:
+        hist_rows.insert(0, {"in_t": entry_t, "out_t": "OPEN", "side": "CALL", "sl_px": sl_px, "sl_p": sl_diff_pts, "in_px": entry_px, "out_px": round(last_b["cc"], 2), "pts": open_pts, "rs": round(open_pts * lot_qty, 0), "tag": "🟢 RUNNING"})
+    elif active_dir == -1:
+        hist_rows.insert(0, {"in_t": entry_t, "out_t": "OPEN", "side": "PUT", "sl_px": sl_px, "sl_p": sl_diff_pts, "in_px": entry_px, "out_px": round(last_b["pc"], 2), "pts": open_pts, "rs": round(open_pts * lot_qty, 0), "tag": "🟢 RUNNING"})
+
     pnl_obj = {
         "net_pts": net_pts,
         "net_rs": round(net_pts * lot_qty, 0),
@@ -342,8 +348,9 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
         "losses": sum(1 for t in closed_trades if t["pts"] <= 0),
         "open_pts": open_pts,
         "open_rs": round(open_pts * lot_qty, 0),
-        "history": list(reversed(closed_trades))
+        "history": hist_rows
     }
+
 
     sig_obj = {
         "status": st_txt, "bg": st_bg, "dir": active_dir, "trades": trades_cnt,
