@@ -109,9 +109,9 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
     orb_end_m   = orb_start_m + orb_per
 
     lock_cush  = round(user_scalp * 0.25, 2)
-    max_sl_cap = 45.0 if is_sensex else 15.0
-    min_sl_buf = 10.0 if is_sensex else 4.0
-    vel_thr    = 25.0 if is_sensex else 6.5
+    max_sl_cap = 45.0 if is_sensex else 18.0
+    min_sl_buf = 10.0 if is_sensex else 5.0
+    vel_thr    = 25.0 if is_sensex else 7.0
 
     st_hm = state.get("start_hm", "09:15")
     st_mins = (int(st_hm[:2]) * 60 + int(st_hm[3:5])) if len(st_hm) == 5 else 0
@@ -144,7 +144,7 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
         mins = hr * 60 + mn
         in_orb = orb_start_m <= mins < orb_end_m
         orb_ok = mins >= orb_end_m
-        sess_ok = orb_end_m <= mins <= (15 * 60 + 14)
+        sess_ok = (9 * 60 + 16) <= mins <= (15 * 60 + 14)
         eod_exit = mins >= (15 * 60 + 15)
         is_confirmed = (i < last_idx)
 
@@ -200,34 +200,44 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
         pe_vel = pe_v3 if i == 0 else (0.5 * pe_v3 + 0.5 * pe_vel_h[-1])
         ce_vel_h.append(ce_vel); pe_vel_h.append(pe_vel)
 
-        if i == 0 or not orb_ok:
+        if i == 0:
             continue
 
-        ce_dom = (ce_ts > pe_ts) and (ce_ts > 0) and (cc > ce_vw)
-        pe_dom = (pe_ts > ce_ts) and (pe_ts > 0) and (pc > pe_vw)
+        # STR (Option Strength Divergence): Prevents false entries during choppy CE==PE convergence (09:55 & 10:10)
+        ce_str_ok = (ce_ts - pe_ts >= 18.0) and (cc > ce_vw * 1.01) and (cc > co)
+        pe_str_ok = (pe_ts - ce_ts >= 18.0) and (pc > pe_vw * 1.01) and (pc > po)
 
-        p1_ce = ce_dom and (ce_c_h[-2] <= pe_c_h[-2]) and (cc > pc)
-        p1_pe = pe_dom and (pe_c_h[-2] <= ce_c_h[-2]) and (pc > cc)
+        # Fresh TS Zero-Crossover Dot (Matches 09:28 BUY CE & 10:15 BUY PE in ZonalEdge!)
+        ts_zero_ce = (ce_ts_h[-2] <= 0.0 < ce_ts) and (cc > ce_vw) and (cc > co)
+        ts_zero_pe = (pe_ts_h[-2] <= 0.0 < pe_ts) and (pc > pe_vw) and (pc > po)
 
-        p2_ce = ce_dom and (min(ce_ts_h[max(0, i-6):i]) <= -60.0) and (ce_ts > ce_ts_h[-2] + 10.0)
-        p2_pe = pe_dom and (min(pe_ts_h[max(0, i-6):i]) <= -60.0) and (pe_ts > pe_ts_h[-2] + 10.0)
+        # Priority 1: Price Crossover + STR Divergence
+        p1_ce = ce_str_ok and (ce_c_h[-2] <= pe_c_h[-2]) and (cc > pc)
+        p1_pe = pe_str_ok and (pe_c_h[-2] <= ce_c_h[-2]) and (pc > cc)
 
-        p3_ce = ce_dom and (max(pe_ts_h[max(0, i-6):i]) >= 65.0) and (pe_ts < pe_ts_h[-2] - 10.0)
-        p3_pe = pe_dom and (max(ce_ts_h[max(0, i-6):i]) >= 65.0) and (ce_ts < ce_ts_h[-2] - 10.0)
+        # Priority 2: TrendScalper Bottom-to-Up (-100 Reversal) + STR Divergence
+        p2_ce = ce_str_ok and (min(ce_ts_h[max(0, i-8):i]) <= -60.0) and (ce_ts > 0)
+        p2_pe = pe_str_ok and (min(pe_ts_h[max(0, i-8):i]) <= -60.0) and (pe_ts > 0)
 
-        p4_ce = ce_dom and (ce_ts_h[-2] <= pe_ts_h[-2]) and (ce_ts > pe_ts)
-        p4_pe = pe_dom and (pe_ts_h[-2] <= ce_ts_h[-2]) and (pe_ts > ce_ts)
+        # Priority 3: TrendScalper Top-to-Bottom (+100 Exhaustion -> Opposite Leg) + STR Divergence
+        p3_ce = ce_str_ok and (max(pe_ts_h[max(0, i-8):i]) >= 65.0) and (pe_ts < pe_ts_h[-2] - 10.0)
+        p3_pe = pe_str_ok and (max(ce_ts_h[max(0, i-8):i]) >= 65.0) and (ce_ts < ce_ts_h[-2] - 10.0)
 
-        ce_lvl_hit = (ce_mid > 0 and (cl <= ce_mid * 1.015 or ce_c_h[-2] <= ce_mid) and cc > ce_mid) or (cl <= ce_poc * 1.015 and cc > ce_poc)
-        pe_lvl_hit = (pe_mid > 0 and (pl <= pe_mid * 1.015 or pe_c_h[-2] <= pe_mid) and pc > pe_mid) or (pl <= pe_poc * 1.015 and pc > pe_poc)
-        p5_ce = ce_dom and ce_lvl_hit
-        p5_pe = pe_dom and pe_lvl_hit
+        # Priority 4: TrendScalper Cross Each Other Above Zero -> DOUBLE STRONG
+        p4_ce = ts_zero_ce or (ce_str_ok and (ce_ts_h[-2] <= pe_ts_h[-2]) and (ce_ts > pe_ts) and (ce_ts > 0))
+        p4_pe = ts_zero_pe or (pe_str_ok and (pe_ts_h[-2] <= ce_ts_h[-2]) and (pe_ts > ce_ts) and (pe_ts > 0))
 
-        if is_confirmed and sess_ok and active_dir == 0 and (i - last_act >= 5) and trades_cnt < state["max_trades"]:
-            ce_prio = "P1:PX-XOVER" if p1_ce else ("P4:DBL-STRONG" if p4_ce else ("P2:TS-BOT-UP" if p2_ce else ("P3:TS-TOP-DN" if p3_ce else ("P5:ORB/POC" if p5_ce else ""))))
-            pe_prio = "P1:PX-XOVER" if p1_pe else ("P4:DBL-STRONG" if p4_pe else ("P2:TS-BOT-UP" if p2_pe else ("P3:TS-TOP-DN" if p3_pe else ("P5:ORB/POC" if p5_pe else ""))))
+        # Priority 5: ORB Mid / POC Bounce (After ORB Window) + STR Divergence
+        ce_lvl_hit = orb_ok and ((ce_mid > 0 and (cl <= ce_mid * 1.015 or ce_c_h[-2] <= ce_mid) and cc > ce_mid) or (cl <= ce_poc * 1.015 and cc > ce_poc))
+        pe_lvl_hit = orb_ok and ((pe_mid > 0 and (pl <= pe_mid * 1.015 or pe_c_h[-2] <= pe_mid) and pc > pe_mid) or (pl <= pe_poc * 1.015 and pc > pe_poc))
+        p5_ce = ce_str_ok and ce_lvl_hit and (i - last_act >= 6)
+        p5_pe = pe_str_ok and pe_lvl_hit and (i - last_act >= 6)
 
-            if ce_prio and cc > co:
+        if is_confirmed and sess_ok and active_dir == 0 and trades_cnt < state["max_trades"]:
+            ce_prio = "P4:TS-ZERO/DBL" if p4_ce else ("P1:PX-XOVER" if p1_ce else ("P2:TS-BOT-UP" if p2_ce else ("P3:TS-TOP-DN" if p3_ce else ("P5:ORB/POC" if p5_ce else ""))))
+            pe_prio = "P4:TS-ZERO/DBL" if p4_pe else ("P1:PX-XOVER" if p1_pe else ("P2:TS-BOT-UP" if p2_pe else ("P3:TS-TOP-DN" if p3_pe else ("P5:ORB/POC" if p5_pe else ""))))
+
+            if ce_prio:
                 sw_lo = min(ce_l_h[max(0, i - 6):i + 1])
                 sl_px = round(max(cc - max_sl_cap, min(sw_lo, cc - min_sl_buf)), 2)
                 init_sl_px = sl_px
@@ -236,7 +246,7 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
                 r_pts = round(sl_px - cc, 1)
                 pills.append({"t": ts, "txt": f"▲ {ce_prio} CALL ₹{cc:.2f} | SL ₹{sl_px:.2f} ({r_pts:+.1f}p)", "clr": "#7e22ce" if p4_ce else "#10b981"})
                 markers.append({"idx": i, "px": cc, "lbl": f"▲ {ce_prio}", "clr": "#7e22ce" if p4_ce else "#10b981", "above": False, "entry": cc, "sl": sl_px, "t": ts})
-            elif pe_prio and pc > po:
+            elif pe_prio:
                 sw_lo = min(pe_l_h[max(0, i - 6):i + 1])
                 sl_px = round(max(pc - max_sl_cap, min(sw_lo, pc - min_sl_buf)), 2)
                 init_sl_px = sl_px
@@ -264,17 +274,15 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
                     active_dir = 0; last_act = i
             else:
                 gain_p = peak_px - entry_px
-                if gain_p >= (60.0 if is_sensex else 22.0):
-                    sl_px = round(max(sl_px, entry_px + gain_p * 0.55), 2)
-                elif gain_p >= (35.0 if is_sensex else 14.0):
-                    sl_px = round(max(sl_px, entry_px + (4.0 if is_sensex else 1.5)), 2)
-                hi_vel = max(ce_vel_h[max(0, i - 4):i]) if i >= 1 else 0.0
-                gamma_ex = (hi_vel > vel_thr) and (ce_vel < ce_vel_h[-2] * 0.65) and (cc < ce_c_h[-2]) and (cc > entry_px + (35.0 if is_sensex else 10.0)) and (bars_held >= 4)
+                if gain_p >= (80.0 if is_sensex else 30.0):
+                    sl_px = round(max(sl_px, entry_px + gain_p * 0.65), 2)
+                elif gain_p >= (45.0 if is_sensex else 18.0):
+                    sl_px = round(max(sl_px, entry_px + (5.0 if is_sensex else 2.0)), 2)
                 sl_hit = (cl <= sl_px) and (bars_held >= 2)
-                vw_brk = (bars_held >= 5) and (cc < ce_vw) and (ce_ts < 0)
-                if eod_exit or sl_hit or gamma_ex or vw_brk:
+                vw_brk = (bars_held >= 4) and (cc < ce_vw) and (ce_ts < 0)
+                if eod_exit or sl_hit or vw_brk:
                     ex_px = sl_px if sl_hit else cc
-                    ex_tag = "⏰ 3:15 EXIT" if eod_exit else ("🛑 SWING SL EXIT" if sl_hit else ("🔴 GAMMA EXIT" if gamma_ex else "✖ VWAP EXIT"))
+                    ex_tag = "⏰ 3:15 EXIT" if eod_exit else ("🛑 TRAIL/SWING SL" if sl_hit else "✖ VWAP/TS EXIT")
                     pts = round(ex_px - entry_px, 2)
                     if mins >= st_mins:
                         closed_trades.append({"in_t": entry_t, "out_t": ts, "side": "CALL", "sl_px": init_sl_px, "sl_p": round(init_sl_px - entry_px, 1), "in_px": entry_px, "out_px": ex_px, "pts": pts, "rs": round(pts * lot_qty, 0), "tag": ex_tag})
@@ -301,17 +309,15 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
                     active_dir = 0; last_act = i
             else:
                 gain_p = peak_px - entry_px
-                if gain_p >= (60.0 if is_sensex else 22.0):
-                    sl_px = round(max(sl_px, entry_px + gain_p * 0.55), 2)
-                elif gain_p >= (35.0 if is_sensex else 14.0):
-                    sl_px = round(max(sl_px, entry_px + (4.0 if is_sensex else 1.5)), 2)
-                hi_vel = max(pe_vel_h[max(0, i - 4):i]) if i >= 1 else 0.0
-                gamma_ex = (hi_vel > vel_thr) and (pe_vel < pe_vel_h[-2] * 0.65) and (pc < pe_c_h[-2]) and (pc > entry_px + (35.0 if is_sensex else 10.0)) and (bars_held >= 4)
+                if gain_p >= (80.0 if is_sensex else 30.0):
+                    sl_px = round(max(sl_px, entry_px + gain_p * 0.65), 2)
+                elif gain_p >= (45.0 if is_sensex else 18.0):
+                    sl_px = round(max(sl_px, entry_px + (5.0 if is_sensex else 2.0)), 2)
                 sl_hit = (pl <= sl_px) and (bars_held >= 2)
-                vw_brk = (bars_held >= 5) and (pc < pe_vw) and (pe_ts < 0)
-                if eod_exit or sl_hit or gamma_ex or vw_brk:
+                vw_brk = (bars_held >= 4) and (pc < pe_vw) and (pe_ts < 0)
+                if eod_exit or sl_hit or vw_brk:
                     ex_px = sl_px if sl_hit else pc
-                    ex_tag = "⏰ 3:15 EXIT" if eod_exit else ("🛑 SWING SL EXIT" if sl_hit else ("🔴 GAMMA EXIT" if gamma_ex else "✖ VWAP EXIT"))
+                    ex_tag = "⏰ 3:15 EXIT" if eod_exit else ("🛑 TRAIL/SWING SL" if sl_hit else "✖ VWAP/TS EXIT")
                     pts = round(ex_px - entry_px, 2)
                     if mins >= st_mins:
                         closed_trades.append({"in_t": entry_t, "out_t": ts, "side": "PUT", "sl_px": init_sl_px, "sl_p": round(init_sl_px - entry_px, 1), "in_px": entry_px, "out_px": ex_px, "pts": pts, "rs": round(pts * lot_qty, 0), "tag": ex_tag})
@@ -357,6 +363,7 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
         "pills": list(reversed(pills)), "markers": markers
     }
     return sig_obj, pnl_obj
+
 def load_chain_and_bars(idx_name, req_exp="", req_strike=0, reset_rotation=True):
     api = dhan_client["api"]
     if not api:
