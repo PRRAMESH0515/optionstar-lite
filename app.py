@@ -23,19 +23,22 @@ state = {
     "spot": 0.0,
     "atm": 0,
     "selected_strike": 0,
+    "auto_strike": False,
     "strikes": list(),
     "strike_map": dict(),
     "expiries": list(),
     "selected_exp": "",
     "auto_trade": False,
     "stopped": False,
-    "scalp_on": True,
+    "scalp_on": False,
     "scalp_pts": 10.0,
     "orb_hr": 9,
     "orb_min": 15,
     "orb_period": 5,
     "zone_res": 0.0,
     "zone_sup": 0.0,
+    "opt_zone_res": 0.0,
+    "opt_zone_sup": 0.0,
     "zone_alert": "",
     "live_orb": {"date": "", "strike": 0, "win_key": "", "ce_hi": 0.0, "ce_lo": 0.0, "pe_hi": 0.0, "pe_lo": 0.0},
     "nifty_lots": 1,
@@ -107,13 +110,14 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
 
     lock_cush  = round(user_scalp * 0.25, 2)
     max_sl_cap = 45.0 if is_sensex else 15.0
-    min_sl_buf = 10.0 if is_sensex else 3.0
+    min_sl_buf = 10.0 if is_sensex else 4.0
     vel_thr    = 25.0 if is_sensex else 6.5
 
     st_hm = state.get("start_hm", "09:15")
     st_mins = (int(st_hm[:2]) * 60 + int(st_hm[3:5])) if len(st_hm) == 5 else 0
 
     sum_ce_pv = sum_ce_v = sum_pe_pv = sum_pe_v = 0.0
+    ce_vol_bins, pe_vol_bins = dict(), dict()
     ce_sm = pe_sm = 0.0
     alpha = 2.0 / 5.0
 
@@ -147,6 +151,13 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
         co, ch, cl, cc, cv = b["co"], b["ch"], b["cl"], b["cc"], max(b["cv"], 1.0)
         po, ph, pl, pc, pv = b["po"], b["ph"], b["pl"], b["pc"], max(b["pv"], 1.0)
 
+        c_bin = round(cc * 2.0) / 2.0
+        p_bin = round(pc * 2.0) / 2.0
+        ce_vol_bins[c_bin] = ce_vol_bins.get(c_bin, 0.0) + cv
+        pe_vol_bins[p_bin] = pe_vol_bins.get(p_bin, 0.0) + pv
+        ce_poc = max(ce_vol_bins, key=ce_vol_bins.get)
+        pe_poc = max(pe_vol_bins, key=pe_vol_bins.get)
+
         if in_orb:
             ce_orb_hi = ch if ce_orb_hi == 0 else max(ce_orb_hi, ch)
             ce_orb_lo = cl if ce_orb_lo == 0 else min(ce_orb_lo, cl)
@@ -177,6 +188,8 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
 
         ce_ts = 100.0 * math.tanh(ce_sm * 0.25)
         pe_ts = 100.0 * math.tanh(pe_sm * 0.25)
+        b["ce_ts"] = round(ce_ts, 2)
+        b["pe_ts"] = round(pe_ts, 2)
 
         ce_c_h.append(cc); pe_c_h.append(pc)
         ce_l_h.append(cl); pe_l_h.append(pl)
@@ -190,32 +203,31 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
         if i == 0 or not orb_ok:
             continue
 
-        # PRIORITY 1: CE / PE Price Cross Over Each Other + Price VWAP Double Confirm
-        p1_ce = (ce_c_h[-2] <= pe_c_h[-2]) and (cc > pc) and (cc > ce_vw)
-        p1_pe = (pe_c_h[-2] <= ce_c_h[-2]) and (pc > cc) and (pc > pe_vw)
+        ce_dom = (ce_ts > pe_ts) and (ce_ts > 0) and (cc > ce_vw)
+        pe_dom = (pe_ts > ce_ts) and (pe_ts > 0) and (pc > pe_vw)
 
-        # PRIORITY 2: TrendScalper Bottom-to-Up (-100 Reversal) + Price VWAP Double Confirm
-        p2_ce = (min(ce_ts_h[max(0, i-4):i]) <= -65.0) and (ce_ts > ce_ts_h[-2] + 8.0) and (cc > ce_vw)
-        p2_pe = (min(pe_ts_h[max(0, i-4):i]) <= -65.0) and (pe_ts > pe_ts_h[-2] + 8.0) and (pc > pe_vw)
+        p1_ce = ce_dom and (ce_c_h[-2] <= pe_c_h[-2]) and (cc > pc)
+        p1_pe = pe_dom and (pe_c_h[-2] <= ce_c_h[-2]) and (pc > cc)
 
-        # PRIORITY 3: TrendScalper Top-to-Bottom (+100 Exhaustion -> Opposite Leg Buy) + VWAP Confirm
-        p3_ce = (max(pe_ts_h[max(0, i-4):i]) >= 65.0) and (pe_ts < pe_ts_h[-2] - 8.0) and (cc > ce_vw) and (cc > co)
-        p3_pe = (max(ce_ts_h[max(0, i-4):i]) >= 65.0) and (ce_ts < ce_ts_h[-2] - 8.0) and (pc > pe_vw) and (pc > po)
+        p2_ce = ce_dom and (min(ce_ts_h[max(0, i-6):i]) <= -60.0) and (ce_ts > ce_ts_h[-2] + 10.0)
+        p2_pe = pe_dom and (min(pe_ts_h[max(0, i-6):i]) <= -60.0) and (pe_ts > pe_ts_h[-2] + 10.0)
 
-        # PRIORITY 4: TrendScalper Cross Each Other Above ZERO -> DOUBLE STRONG Signal
-        p4_ce = (ce_ts_h[-2] <= pe_ts_h[-2]) and (ce_ts > pe_ts) and (ce_ts > 0) and (cc > ce_vw)
-        p4_pe = (pe_ts_h[-2] <= ce_ts_h[-2]) and (pe_ts > ce_ts) and (pe_ts > 0) and (pc > pe_vw)
+        p3_ce = ce_dom and (max(pe_ts_h[max(0, i-6):i]) >= 65.0) and (pe_ts < pe_ts_h[-2] - 10.0)
+        p3_pe = pe_dom and (max(ce_ts_h[max(0, i-6):i]) >= 65.0) and (ce_ts < ce_ts_h[-2] - 10.0)
 
-        # PRIORITY 5: Price Touch / Cross Above ORB Middle Line + Price VWAP Double Confirm
-        p5_ce = (ce_mid > 0) and (cl <= ce_mid * 1.015 or ce_c_h[-2] <= ce_mid) and (cc > ce_mid) and (cc > ce_vw)
-        p5_pe = (pe_mid > 0) and (pl <= pe_mid * 1.015 or pe_c_h[-2] <= pe_mid) and (pc > pe_mid) and (pc > pe_vw)
+        p4_ce = ce_dom and (ce_ts_h[-2] <= pe_ts_h[-2]) and (ce_ts > pe_ts)
+        p4_pe = pe_dom and (pe_ts_h[-2] <= ce_ts_h[-2]) and (pe_ts > ce_ts)
 
-        if is_confirmed and sess_ok and active_dir == 0 and (i - last_act >= 4) and trades_cnt < state["max_trades"]:
-            ce_prio = "P1:PX-XOVER" if p1_ce else ("P4:DBL-STRONG" if p4_ce else ("P2:TS-BOT-UP" if p2_ce else ("P3:TS-TOP-DN" if p3_ce else ("P5:ORB-MID" if p5_ce else ""))))
-            pe_prio = "P1:PX-XOVER" if p1_pe else ("P4:DBL-STRONG" if p4_pe else ("P2:TS-BOT-UP" if p2_pe else ("P3:TS-TOP-DN" if p3_pe else ("P5:ORB-MID" if p5_pe else ""))))
+        ce_lvl_hit = (ce_mid > 0 and (cl <= ce_mid * 1.015 or ce_c_h[-2] <= ce_mid) and cc > ce_mid) or (cl <= ce_poc * 1.015 and cc > ce_poc)
+        pe_lvl_hit = (pe_mid > 0 and (pl <= pe_mid * 1.015 or pe_c_h[-2] <= pe_mid) and pc > pe_mid) or (pl <= pe_poc * 1.015 and pc > pe_poc)
+        p5_ce = ce_dom and ce_lvl_hit
+        p5_pe = pe_dom and pe_lvl_hit
+
+        if is_confirmed and sess_ok and active_dir == 0 and (i - last_act >= 5) and trades_cnt < state["max_trades"]:
+            ce_prio = "P1:PX-XOVER" if p1_ce else ("P4:DBL-STRONG" if p4_ce else ("P2:TS-BOT-UP" if p2_ce else ("P3:TS-TOP-DN" if p3_ce else ("P5:ORB/POC" if p5_ce else ""))))
+            pe_prio = "P1:PX-XOVER" if p1_pe else ("P4:DBL-STRONG" if p4_pe else ("P2:TS-BOT-UP" if p2_pe else ("P3:TS-TOP-DN" if p3_pe else ("P5:ORB/POC" if p5_pe else ""))))
 
             if ce_prio and cc > co:
-                # Requirement 6: Automatic Previous Swing Low Stop Loss
                 sw_lo = min(ce_l_h[max(0, i - 6):i + 1])
                 sl_px = round(max(cc - max_sl_cap, min(sw_lo, cc - min_sl_buf)), 2)
                 init_sl_px = sl_px
@@ -251,8 +263,11 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
                     markers.append({"idx": i, "px": ex_px, "lbl": f"✖ {pts:+.0f}", "clr": "#eab308", "above": True, "entry": entry_px, "sl": sl_px, "t": ts})
                     active_dir = 0; last_act = i
             else:
-                if peak_px >= entry_px + (35.0 if is_sensex else 12.0):
-                    sl_px = round(max(sl_px, entry_px + (12.0 if is_sensex else 4.0)), 2)
+                gain_p = peak_px - entry_px
+                if gain_p >= (60.0 if is_sensex else 22.0):
+                    sl_px = round(max(sl_px, entry_px + gain_p * 0.55), 2)
+                elif gain_p >= (35.0 if is_sensex else 14.0):
+                    sl_px = round(max(sl_px, entry_px + (4.0 if is_sensex else 1.5)), 2)
                 hi_vel = max(ce_vel_h[max(0, i - 4):i]) if i >= 1 else 0.0
                 gamma_ex = (hi_vel > vel_thr) and (ce_vel < ce_vel_h[-2] * 0.65) and (cc < ce_c_h[-2]) and (cc > entry_px + (35.0 if is_sensex else 10.0)) and (bars_held >= 4)
                 sl_hit = (cl <= sl_px) and (bars_held >= 2)
@@ -285,8 +300,11 @@ def evaluate_priority_signals(bars, is_sensex, lot_qty):
                     markers.append({"idx": i, "px": ex_px, "lbl": f"✖ {pts:+.0f}", "clr": "#eab308", "above": True, "entry": entry_px, "sl": sl_px, "t": ts})
                     active_dir = 0; last_act = i
             else:
-                if peak_px >= entry_px + (35.0 if is_sensex else 12.0):
-                    sl_px = round(max(sl_px, entry_px + (12.0 if is_sensex else 4.0)), 2)
+                gain_p = peak_px - entry_px
+                if gain_p >= (60.0 if is_sensex else 22.0):
+                    sl_px = round(max(sl_px, entry_px + gain_p * 0.55), 2)
+                elif gain_p >= (35.0 if is_sensex else 14.0):
+                    sl_px = round(max(sl_px, entry_px + (4.0 if is_sensex else 1.5)), 2)
                 hi_vel = max(pe_vel_h[max(0, i - 4):i]) if i >= 1 else 0.0
                 gamma_ex = (hi_vel > vel_thr) and (pe_vel < pe_vel_h[-2] * 0.65) and (pc < pe_c_h[-2]) and (pc > entry_px + (35.0 if is_sensex else 10.0)) and (bars_held >= 4)
                 sl_hit = (pl <= sl_px) and (bars_held >= 2)
@@ -417,7 +435,7 @@ def refresh_bars_and_signals():
     pe_r = api.intraday_minute_data(str(pair["pe_id"]), cfg["seg"], "OPTIDX", f_dt, t_dt).get("data", dict())
     n = min(len(ce_r.get("close", list())), len(pe_r.get("close", list())))
 
-    bars, chart = list(), list()
+    bars = list()
     for i in range(n):
         dt_b = datetime.fromtimestamp(ce_r["timestamp"][i], tz=IST)
         if dt_b.strftime("%Y-%m-%d") != d_str:
@@ -425,12 +443,7 @@ def refresh_bars_and_signals():
         ts = dt_b.strftime("%H:%M")
         co, ch, cl, cc, cv = float(ce_r["open"][i]), float(ce_r["high"][i]), float(ce_r["low"][i]), float(ce_r["close"][i]), float(ce_r["volume"][i] or 1)
         po, ph, pl, pc, pv = float(pe_r["open"][i]), float(pe_r["high"][i]), float(pe_r["low"][i]), float(pe_r["close"][i]), float(pe_r["volume"][i] or 1)
-        bars.append({"t": ts, "co": co, "ch": ch, "cl": cl, "cc": cc, "cv": cv, "po": po, "ph": ph, "pl": pl, "pc": pc, "pv": pv})
-        chart.append({
-            "t": ts,
-            "co": round(co, 2), "ch": round(ch, 2), "cl": round(cl, 2), "ce": round(cc, 2),
-            "po": round(po, 2), "ph": round(ph, 2), "pl": round(pl, 2), "pe": round(pc, 2)
-        })
+        bars.append({"t": ts, "co": co, "ch": ch, "cl": cl, "cc": cc, "cv": cv, "po": po, "ph": ph, "pl": pl, "pc": pc, "pv": pv, "ce_ts": 0.0, "pe_ts": 0.0})
 
     q = api.quote_data(securities={cfg["idx_exch"]: [int(cfg["spot_id"])], cfg["seg"]: [int(pair["ce_id"]), int(pair["pe_id"])]}).get("data", dict()).get("data", dict())
     sp_live = float(q.get(cfg["idx_exch"], dict()).get(cfg["spot_id"], dict()).get("last_price", 0) or state["spot"])
@@ -458,19 +471,22 @@ def refresh_bars_and_signals():
         if bars[-1]["t"] == cur_hm:
             bars[-1]["cc"] = ce_live; bars[-1]["ch"] = max(bars[-1]["ch"], ce_live); bars[-1]["cl"] = min(bars[-1]["cl"], ce_live)
             bars[-1]["pc"] = pe_live; bars[-1]["ph"] = max(bars[-1]["ph"], pe_live); bars[-1]["pl"] = min(bars[-1]["pl"], pe_live)
-            chart[-1]["ce"] = round(ce_live, 2); chart[-1]["ch"] = round(bars[-1]["ch"], 2); chart[-1]["cl"] = round(bars[-1]["cl"], 2)
-            chart[-1]["pe"] = round(pe_live, 2); chart[-1]["ph"] = round(bars[-1]["ph"], 2); chart[-1]["pl"] = round(bars[-1]["pl"], 2)
         else:
-            bars.append({"t": cur_hm, "co": ce_live, "ch": ce_live, "cl": ce_live, "cc": ce_live, "cv": 1, "po": pe_live, "ph": pe_live, "pl": pe_live, "pc": pe_live, "pv": 1})
-            chart.append({"t": cur_hm, "co": round(ce_live, 2), "ch": round(ce_live, 2), "cl": round(ce_live, 2), "ce": round(ce_live, 2), "po": round(pe_live, 2), "ph": round(pe_live, 2), "pl": round(pe_live, 2), "pe": round(pe_live, 2)})
+            bars.append({"t": cur_hm, "co": ce_live, "ch": ce_live, "cl": ce_live, "cc": ce_live, "cv": 1, "po": pe_live, "ph": pe_live, "pl": pe_live, "pc": pe_live, "pv": 1, "ce_ts": 0.0, "pe_ts": 0.0})
 
     sig, pnl = evaluate_priority_signals(bars, idx == "SENSEX", lot_qty)
+    chart = [{
+        "t": b["t"],
+        "co": round(b["co"], 2), "ch": round(b["ch"], 2), "cl": round(b["cl"], 2), "ce": round(b["cc"], 2),
+        "po": round(b["po"], 2), "ph": round(b["ph"], 2), "pl": round(b["pl"], 2), "pe": round(b["pc"], 2),
+        "ce_ts": b.get("ce_ts", 0.0), "pe_ts": b.get("pe_ts", 0.0)
+    } for b in bars]
+
     if state["stopped"]:
-        sig["status"] = "🛑 STOPPED BY USER · CLICK PAPER/LIVE TO RESUME"
+        sig["status"] = "🛑 STOPPED BY USER · CLICK ▶️ START TO RESUME"
         sig["bg"] = "#991b1b"
         sig["dir"] = 0
 
-    # Requirement 16: ZonalEdge AI Pre-9:15 Zone Proximity Alert
     z_msg = ""
     zr, zs = float(state.get("zone_res", 0) or 0), float(state.get("zone_sup", 0) or 0)
     z_tol = 40.0 if idx == "SENSEX" else 15.0
@@ -488,20 +504,21 @@ def refresh_bars_and_signals():
         state["pnl"] = pnl
         state["zone_alert"] = z_msg
         state["trades_today"] = sig["trades"]
-        state["last_update"] = now_ist.strftime("%H:%M:%S IST (LIVE)")
+        state["last_update"] = now_ist.strftime("%H:%M:%S IST (STOPPED)" if state["stopped"] else "%H:%M:%S IST (LIVE)")
         auto_on = state["auto_trade"]
         pos = state["live_pos"]
+        is_stopped = state["stopped"]
+        auto_st_on = state["auto_strike"]
 
-    # Requirement 8: Auto Strike Selection When Futures/Index Moves 1+ Step & No Trade Open
     live_atm = int(round(sp_live / cfg["step"]) * cfg["step"])
-    if not pos and str(live_atm) in s_map and abs(live_atm - int(sel)) >= cfg["step"]:
+    if auto_st_on and not is_stopped and not pos and str(live_atm) in s_map and abs(live_atm - int(sel)) >= cfg["step"]:
         with lock:
             state["selected_strike"] = live_atm
             state["strike_trade_count"] = 0
             state["next_prod"] = "INTRA"
             log_order(f"🔄 FUTURES MOVED ({sp_live:.1f}) -> AUTO STRIKE SHIFT {sel} -> {live_atm}")
 
-    if auto_on and not state["stopped"]:
+    if auto_on and not is_stopped:
         want_dir = sig["dir"]
         if pos and (want_dir == 0 or (want_dir == 1 and pos["side"] == "PUT") or (want_dir == -1 and pos["side"] == "CALL")):
             if place_dhan_mkt("S", pos["sec_id"], pos["qty"], cfg["exch_str"], pos["prod"], f"EXIT {pos['side']}"):
@@ -568,14 +585,16 @@ def api_cfg():
     d = request.json or dict()
     with lock:
         if "auto_trade" in d:
+            if state["stopped"] and bool(d["auto_trade"]):
+                log_order("⚠️ CLICK ▶️ START FIRST TO UNLOCK FROM STOP STATE")
+                return jsonify({"ok": False})
             state["auto_trade"] = bool(d["auto_trade"])
-            if state["auto_trade"]:
-                state["stopped"] = False
-                state["start_hm"] = datetime.now(IST).strftime("%H:%M")
-            else:
-                state["start_hm"] = "09:15"
+            state["start_hm"] = datetime.now(IST).strftime("%H:%M") if state["auto_trade"] else "09:15"
             log_order(f"MODE -> {'LIVE TRADE (REAL DHAN)' if state['auto_trade'] else 'PAPER TRADE (FULL DAY P&L)'}")
             return jsonify({"ok": True})
+        if "auto_strike" in d:
+            state["auto_strike"] = bool(d["auto_strike"])
+            log_order(f"AUTO STRIKE SHIFT -> {'ON' if state['auto_strike'] else 'OFF (MANUAL STRIKE LOCKED)'}")
         if "scalp_on" in d:
             state["scalp_on"] = bool(d["scalp_on"])
             log_order(f"EXIT MODE -> {'SCALP ' + str(state['scalp_pts']) + ' PT' if state['scalp_on'] else 'GAMMA / TREND HOLD'}")
@@ -591,10 +610,16 @@ def api_cfg():
             state["zone_res"] = max(0.0, float(d["zone_res"] or 0.0))
         if "zone_sup" in d:
             state["zone_sup"] = max(0.0, float(d["zone_sup"] or 0.0))
+        if "opt_zone_res" in d:
+            state["opt_zone_res"] = max(0.0, float(d["opt_zone_res"] or 0.0))
+        if "opt_zone_sup" in d:
+            state["opt_zone_sup"] = max(0.0, float(d["opt_zone_sup"] or 0.0))
         if "nifty_lots" in d:
             state["nifty_lots"] = max(1, int(d["nifty_lots"] or 1))
         if "sensex_lots" in d:
             state["sensex_lots"] = max(1, int(d["sensex_lots"] or 1))
+        if "strike" in d and int(d["strike"] or 0) > 0:
+            state["auto_strike"] = False
     if any(k in d for k in ("index", "exp", "strike")):
         threading.Thread(target=load_chain_and_bars, args=(d.get("index", state["index"]), d.get("exp", ""), int(d.get("strike", 0)), True), daemon=True).start()
     elif dhan_client["api"]:
@@ -608,9 +633,8 @@ def api_reset():
         state["trades_today"] = 0
         state["strike_trade_count"] = 0
         state["next_prod"] = "INTRA"
-        state["stopped"] = False
         state["pnl"] = {"net_pts": 0.0, "net_rs": 0.0, "wins": 0, "losses": 0, "open_pts": 0.0, "open_rs": 0.0, "history": list()}
-        log_order("🔄 OVERALL RESET · P&L, ROTATION & SIGNALS CLEARED")
+        log_order("🔄 OVERALL P&L & ROTATION RESET (STOP STATE PRESERVED)")
     if dhan_client["api"]:
         threading.Thread(target=refresh_bars_and_signals, daemon=True).start()
     return jsonify({"ok": True})
@@ -626,7 +650,17 @@ def api_stop():
         place_dhan_mkt("S", pos["sec_id"], pos["qty"], exch_str, pos["prod"], f"🛑 EMERGENCY EXIT {pos['side']}")
         with lock:
             state["live_pos"] = None
-    log_order("🛑 STOP ALL TRIGGERED · ALL OPEN POSITIONS CLOSED")
+    log_order("🛑 STOP ACTIVATED · TRADING LOCKED UNTIL ▶️ START IS CLICKED")
+    return jsonify({"ok": True})
+
+@app.route("/api/start", methods=["POST"])
+def api_start():
+    with lock:
+        state["stopped"] = False
+        state["start_hm"] = datetime.now(IST).strftime("%H:%M") if state["auto_trade"] else "09:15"
+        log_order("▶️ START CLICKED · TRADING RESUMED")
+    if dhan_client["api"]:
+        threading.Thread(target=refresh_bars_and_signals, daemon=True).start()
     return jsonify({"ok": True})
 
 @app.route("/api/state")
@@ -642,6 +676,7 @@ HTML = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport"
   .bar { display:flex; flex-wrap:wrap; gap:6px; align-items:center; padding:8px 10px; background:var(--card); border-bottom:1px solid var(--bdr); }
   input,select,button { padding:6px 7px; border-radius:6px; border:1px solid #334155; background:var(--bar); color:var(--txt); font-weight:700; font-size:12px; }
   input[type="color"] { padding:2px; width:28px; height:28px; cursor:pointer; }
+  input[type="checkbox"] { width:15px; height:15px; cursor:pointer; accent-color:#10b981; }
   input:disabled { opacity:0.35; cursor:not-allowed; }
   button { cursor:pointer; background:#2563eb; border:none; color:#fff; }
   .mode-strip { padding:7px 12px; font-size:12px; font-weight:800; display:flex; justify-content:space-between; align-items:center; }
@@ -670,64 +705,63 @@ HTML = """<!doctype html><html><head><meta charset="utf-8"><meta name="viewport"
     <button onclick="doAuth()">Sign Up / Enter Terminal</button>
   </div>
 </div>
-<div id="tip"></div>
-<div id="modeStrip" class="mode-strip" style="background:#1e3a8a;color:#dbeafe">
-  <span id="modeLabel">📝 PAPER TRADE MODE · SIMULATED P&L ONLY (NO REAL ORDERS)</span>
-  <span id="upd" style="font-size:10px"></span>
-</div>
-<div id="zoneStrip" class="mode-strip" style="display:none;background:#7c2d12;color:#ffedd5"></div>
-<div class="bar">
-  <b>⚡ OpenTime</b>
-  <input id="tok" type="password" placeholder="Dhan Token" style="width:105px">
-  <button onclick="conn()">Connect</button>
-  <select id="idx" onchange="upd()"><option>NIFTY</option><option>SENSEX</option></select>
-  <select id="exp" onchange="upd()"></select>
-  <select id="st" onchange="upd()"></select>
-  <span id="rotBadge" style="background:#0f766e;color:#fff;padding:4px 7px;border-radius:5px;font-size:11px;font-weight:800">NEXT: INTRA (0/2)</span>
-  <select id="themeSel" onchange="setTheme(this.value)" title="Theme">
-    <option value="slate">🌑 Slate</option>
-    <option value="oled">🖤 OLED Black</option>
-    <option value="light">☀️ Light</option>
-    <option value="navy">🌊 Ocean Blue</option>
-  </select>
-  <input id="bgPick" type="color" value="#0b1120" title="Custom Background" onchange="setCustomBg(this.value)">
-</div>
-<div class="bar">
-  <button id="scalpBtn" onclick="toggleScalp()" style="background:#059669">🎯 SCALP: ON</button>
-  <span>Tgt:</span><input id="sPts" type="number" value="10" min="1" step="1" style="width:40px" onchange="saveParams()">
-  <span>ORB Hr:</span><input id="orbHr" type="number" value="9" min="9" max="15" style="width:36px" onchange="saveParams()">
-  <span>Min:</span><input id="orbMin" type="number" value="15" min="0" max="59" style="width:38px" onchange="saveParams()">
-  <span>Rng(m):</span><input id="orbPer" type="number" value="5" min="1" max="120" style="width:38px" onchange="saveParams()">
-  <span>N-Lot:</span><input id="nLots" type="number" value="1" min="1" style="width:36px" onchange="saveParams()">
-  <span>S-Lot:</span><input id="sLots" type="number" value="1" min="1" style="width:36px" disabled onchange="saveParams()">
-  <button id="autoBtn" onclick="toggleAuto()" style="background:#334155">📝 PAPER (GO LIVE)</button>
-  <button onclick="resetLive()" style="background:#475569">🔄 Reset</button>
-  <button onclick="stopAll()" style="background:#dc2626">🛑 STOP</button>
-  <button onclick="beep(880,0.18)" style="background:#0f766e">🔊</button>
-</div>
-<div class="bar">
-  <a href="https://zonaledge.com" target="_blank" style="color:#38bdf8;font-size:11px;font-weight:800;text-decoration:none">🌐 ZonalEdge Zones:</a>
-  <span>Res Zone:</span><input id="zRes" type="number" step="5" placeholder="e.g. 25450" style="width:68px" onchange="saveParams()">
-  <span>Sup Zone:</span><input id="zSup" type="number" step="5" placeholder="e.g. 25250" style="width:68px" onchange="saveParams()">
-  <button id="chartTypeBtn" onclick="toggleChartType()" style="background:#3b82f6">📈 LINE CHART</button>
-  <button onclick="zoomChart(1.3)" style="background:#334155">🔍+</button>
-  <button onclick="zoomChart(0.75)" style="background:#334155">🔍-</button>
-  <button onclick="scrollNow()" style="background:#0f766e">⏩ NOW</button>
-</div>
-<div id="banner" class="banner" style="background:#334155"><span>⏸ WAIT · NO TRADE</span><span id="spotTxt" style="font-size:12px">SPOT: 0.00</span></div>
-<div class="grid">
-  <div class="kpi"><span id="pnlTitle">PAPER NET P&L (PTS / ₹)</span><b id="pnlKpi" style="color:#10b981">0.0 pts (₹0)</b></div>
-  <div class="kpi"><span>WIN / LOSS · OPEN P&L</span><b id="wlKpi">0W / 0L · ₹0</b></div>
-  <div class="kpi"><span>AUTO SWING-LOW SL (PTS)</span><b id="slKpi" style="color:#f59e0b">NONE</b></div>
-  <div class="kpi"><span>CALL LTP / ORB MID</span><b id="ceKpi" style="color:#10b981">0.00 / 0.00</b></div>
-  <div class="kpi"><span>PUT LTP / ORB MID</span><b id="peKpi" style="color:#ef4444">0.00 / 0.00</b></div>
-</div>
-<div class="box" style="overflow-x:auto" id="scrollWrap"><canvas id="cv" height="275"></canvas></div>
-<div class="box"><b style="font-size:11px;color:var(--sub)" id="ledgerTitle">PAPER TRADES & P&L LEDGER:</b><table><thead><tr><th>Time</th><th>Side</th><th>Swing SL (₹ / Pts)</th><th>In → Out</th><th>Pts</th><th>P&L (₹)</th><th>Exit Reason</th></tr></thead><tbody id="pnlBody"></tbody></table></div>
-<div class="box"><div id="pills"></div><div id="logs" style="font-size:11px;color:var(--sub);margin-top:6px;max-height:85px;overflow-y:auto"></div></div>
-<script>
-let lastStatus = "", autoOn = false, scalpOn = true, latestData = null, hoverIdx = -1;
-let chartMode = "line", pxPerBar = 10, autoFollow = true;
+HTML += '<div id="tip"></div>'
+HTML += '<div id="modeStrip" class="mode-strip" style="background:#1e3a8a;color:#dbeafe">'
+HTML += '<span id="modeLabel">PAPER TRADE MODE - SIMULATED P&L ONLY (NO REAL ORDERS)</span>'
+HTML += '<span id="upd" style="font-size:10px"></span></div>'
+HTML += '<div id="zoneStrip" class="mode-strip" style="display:none;background:#7c2d12;color:#ffedd5"></div>'
+HTML += '<div class="bar"><b>OpenTime</b>'
+HTML += '<input id="tok" type="password" placeholder="Dhan Token" style="width:105px">'
+HTML += '<button onclick="conn()">Connect</button>'
+HTML += '<select id="idx" onchange="upd()"><option>NIFTY</option><option>SENSEX</option></select>'
+HTML += '<select id="exp" onchange="upd()"></select>'
+HTML += '<select id="st" onchange="upd()"></select>'
+HTML += '<label style="display:inline-flex;align-items:center;gap:4px;font-size:11px;cursor:pointer" title="Auto-select ATM strike when Futures moves">'
+HTML += '<input id="autoStChk" type="checkbox" onchange="toggleAutoStrike()">Auto Strike</label>'
+HTML += '<span id="rotBadge" style="background:#0f766e;color:#fff;padding:4px 7px;border-radius:5px;font-size:11px;font-weight:800">NEXT: INTRA (0/2)</span>'
+HTML += '<select id="themeSel" onchange="setTheme(this.value)" title="Theme">'
+HTML += '<option value="slate">Slate</option><option value="oled">OLED Black</option><option value="light">Light</option><option value="navy">Ocean Blue</option></select>'
+HTML += '<input id="bgPick" type="color" value="#0b1120" title="Custom Background" onchange="setCustomBg(this.value)"></div>'
+HTML += '<div class="bar">'
+HTML += '<button id="scalpBtn" onclick="toggleScalp()" style="background:#7e22ce">GAMMA/TREND: ON</button>'
+HTML += '<span>Tgt:</span><input id="sPts" type="number" value="10" min="1" step="1" style="width:40px" onchange="saveParams()">'
+HTML += '<span>ORB Hr:</span><input id="orbHr" type="number" value="9" min="9" max="15" style="width:36px" onchange="saveParams()">'
+HTML += '<span>Min:</span><input id="orbMin" type="number" value="15" min="0" max="59" style="width:38px" onchange="saveParams()">'
+HTML += '<span>Rng(m):</span><input id="orbPer" type="number" value="5" min="1" max="120" style="width:38px" onchange="saveParams()">'
+HTML += '<span>N-Lot:</span><input id="nLots" type="number" value="1" min="1" style="width:36px" onchange="saveParams()">'
+HTML += '<span>S-Lot:</span><input id="sLots" type="number" value="1" min="1" style="width:36px" disabled onchange="saveParams()">'
+HTML += '<button id="autoBtn" onclick="toggleAuto()" style="background:#334155">PAPER (GO LIVE)</button>'
+HTML += '<button onclick="resetLive()" style="background:#475569">Reset</button>'
+HTML += '<button id="stopStartBtn" onclick="toggleStopStart()" style="background:#dc2626">STOP</button>'
+HTML += '<button onclick="beep(880,0.18)" style="background:#0f766e">Sound</button></div>'
+HTML += '<div class="bar">'
+HTML += '<a href="https://zonaledge.com" target="_blank" style="color:#38bdf8;font-size:11px;font-weight:800;text-decoration:none">ZonalEdge:</a>'
+HTML += '<span>Idx Res:</span><input id="zRes" type="number" step="5" placeholder="25450" style="width:62px" onchange="saveParams()">'
+HTML += '<span>Idx Sup:</span><input id="zSup" type="number" step="5" placeholder="25250" style="width:62px" onchange="saveParams()">'
+HTML += '<span>Opt Res:</span><input id="optZRes" type="number" step="0.5" placeholder="46.35" style="width:58px" onchange="saveParams()">'
+HTML += '<span>Opt Sup:</span><input id="optZSup" type="number" step="0.5" placeholder="25.35" style="width:58px" onchange="saveParams()">'
+HTML += '<button id="chartTypeBtn" onclick="toggleChartType()" style="background:#3b82f6">LINE CHART</button>'
+HTML += '<button id="tsToggleBtn" onclick="toggleTsChart()" style="background:#0284c7">TS CHART: ON</button>'
+HTML += '<button onclick="zoomChart(1.3)" style="background:#334155">Z+</button>'
+HTML += '<button onclick="zoomChart(0.75)" style="background:#334155">Z-</button>'
+HTML += '<button onclick="scrollNow()" style="background:#0f766e">NOW</button></div>'
+HTML += '<div id="banner" class="banner" style="background:#334155"><span>WAIT - NO TRADE</span><span id="spotTxt" style="font-size:12px">SPOT: 0.00</span></div>'
+HTML += '<div class="grid">'
+HTML += '<div class="kpi"><span id="pnlTitle">PAPER NET P&L (PTS / RS)</span><b id="pnlKpi" style="color:#10b981">0.0 pts (Rs 0)</b></div>'
+HTML += '<div class="kpi"><span>WIN / LOSS - OPEN P&L</span><b id="wlKpi">0W / 0L - Rs 0</b></div>'
+HTML += '<div class="kpi"><span>AUTO SWING-LOW SL (PTS)</span><b id="slKpi" style="color:#f59e0b">NONE</b></div>'
+HTML += '<div class="kpi"><span>CALL LTP / ORB MID</span><b id="ceKpi" style="color:#10b981">0.00 / 0.00</b></div>'
+HTML += '<div class="kpi"><span>PUT LTP / ORB MID</span><b id="peKpi" style="color:#ef4444">0.00 / 0.00</b></div></div>'
+HTML += '<div class="box" style="overflow-x:auto" id="scrollWrap"><canvas id="cv" height="260"></canvas>'
+HTML += '<div id="tsPaneWrap" style="border-top:1px dashed #334155;margin-top:4px;padding-top:4px">'
+HTML += '<div style="font-size:10px;font-weight:800;color:#38bdf8;padding-left:10px">DUAL CE (BLUE) & PE (RED) TRENDSCALPER (-100 TO +100) - ZERO CROSSOVER DOTS</div>'
+HTML += '<canvas id="tsCv" height="145"></canvas></div></div>'
+HTML += '<div class="box"><b style="font-size:11px;color:var(--sub)" id="ledgerTitle">PAPER TRADES & P&L LEDGER:</b>'
+HTML += '<table><thead><tr><th>Time</th><th>Side</th><th>Swing SL (Rs / Pts)</th><th>In to Out</th><th>Pts</th><th>P&L (Rs)</th><th>Exit Reason</th></tr></thead><tbody id="pnlBody"></tbody></table></div>'
+HTML += '<div class="box"><div id="pills"></div><div id="logs" style="font-size:11px;color:var(--sub);margin-top:6px;max-height:85px;overflow-y:auto"></div></div>'
+HTML += """<script>
+let lastStatus = "", autoOn = false, scalpOn = false, isStopped = false, latestData = null, hoverIdx = -1;
+let chartMode = "line", showTs = true, pxPerBar = 10, autoFollow = true;
 
 function doAuth(){
   const u = document.getElementById('authUser').value.trim();
@@ -768,8 +802,17 @@ function setCustomBg(hex){
 
 function toggleChartType(){
   chartMode = (chartMode === "line") ? "candle" : "line";
-  document.getElementById('chartTypeBtn').innerText = (chartMode === "line") ? "📈 LINE CHART" : "🕯️ CANDLE CHART";
+  document.getElementById('chartTypeBtn').innerText = (chartMode === "line") ? "LINE CHART" : "CANDLE CHART";
   if(latestData) draw(latestData);
+}
+
+function toggleTsChart(){
+  showTs = !showTs;
+  document.getElementById('tsPaneWrap').style.display = showTs ? 'block' : 'none';
+  const btn = document.getElementById('tsToggleBtn');
+  btn.innerText = showTs ? 'TS CHART: ON' : 'TS CHART: OFF';
+  btn.style.background = showTs ? '#0284c7' : '#334155';
+  if(latestData && showTs) drawTs(latestData);
 }
 
 function zoomChart(mult){
@@ -791,6 +834,8 @@ function beep(freq, dur){
     o.start(); g.gain.exponentialRampToValueAtTime(0.0001, ctx.currentTime + dur); o.stop(ctx.currentTime + dur);
   } catch(e){}
 }
+"""
+HTML += """
 async function conn(){
   const t = document.getElementById('tok').value.trim();
   if(!t){ alert('Please paste your Dhan Daily Token first'); return; }
@@ -806,7 +851,13 @@ async function upd(){
   })});
 }
 
+async function toggleAutoStrike(){
+  const chk = document.getElementById('autoStChk').checked;
+  await fetch('/api/cfg',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({auto_strike:chk})});
+}
+
 async function toggleAuto(){
+  if(isStopped){ alert('Trading is currently STOPPED. Click START first to resume.'); return; }
   if(!autoOn && !confirm('Switch to LIVE TRADE MODE? Real market orders will be placed in your Dhan account!')) return;
   autoOn = !autoOn;
   await fetch('/api/cfg',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({auto_trade:autoOn})});
@@ -825,6 +876,8 @@ async function saveParams(){
     scalp_pts:Number(document.getElementById('sPts').value||10),
     zone_res:Number(document.getElementById('zRes').value||0),
     zone_sup:Number(document.getElementById('zSup').value||0),
+    opt_zone_res:Number(document.getElementById('optZRes').value||0),
+    opt_zone_sup:Number(document.getElementById('optZSup').value||0),
     nifty_lots:Number(document.getElementById('nLots').value||1),
     sensex_lots:Number(document.getElementById('sLots').value||1)
   })});
@@ -832,26 +885,59 @@ async function saveParams(){
 
 async function resetLive(){ await fetch('/api/reset',{method:'POST'}); }
 
-async function stopAll(){
-  if(!confirm('STOP ALL and square off any open live position immediately?')) return;
-  beep(330, 0.35);
-  await fetch('/api/stop',{method:'POST'});
+async function toggleStopStart(){
+  if(!isStopped){
+    if(!confirm('STOP ALL and square off any open live position immediately?')) return;
+    beep(330, 0.35);
+    await fetch('/api/stop',{method:'POST'});
+  } else {
+    beep(880, 0.2);
+    await fetch('/api/start',{method:'POST'});
+  }
 }
+"""
+HTML += """
 function draw(d){
   latestData = d;
   const cv = document.getElementById('cv'), wrap = document.getElementById('scrollWrap');
   if(!d.chart || d.chart.length < 2) return;
-  const w = Math.max(wrap.clientWidth - 16, d.chart.length * pxPerBar), h = 275, dpr = window.devicePixelRatio || 1;
+  const w = Math.max(wrap.clientWidth - 16, d.chart.length * pxPerBar), h = 260, dpr = window.devicePixelRatio || 1;
   cv.style.width = w + 'px'; cv.width = w * dpr; cv.height = h * dpr;
   const ctx = cv.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0);
-  const vals = d.chart.flatMap(p => [p.ch || p.ce, p.cl || p.ce, p.ph || p.pe, p.pl || p.pe]);
+  const vals = d.chart.flatMap(p => new Array(p.ch || p.ce, p.cl || p.ce, p.ph || p.pe, p.pl || p.pe));
   if(d.sig.ce_mid > 0) vals.push(d.sig.ce_mid);
   if(d.sig.pe_mid > 0) vals.push(d.sig.pe_mid);
   if(d.sig.dir !== 0 && d.sig.sl > 0) vals.push(d.sig.sl);
+  if(d.opt_zone_res > 0) vals.push(d.opt_zone_res);
+  if(d.opt_zone_sup > 0) vals.push(d.opt_zone_sup);
   const minV = Math.min(...vals)*0.94, maxV = Math.max(...vals)*1.06;
   const toX = i => 12 + (i/(d.chart.length-1))*(w-68);
   const toY = v => 18 + (1 - (v-minV)/Math.max(maxV-minV,1))*(h-40);
 
+  if(d.opt_zone_res > 0){
+    const yR = toY(d.opt_zone_res);
+    ctx.fillStyle = 'rgba(239, 68, 68, 0.14)';
+    ctx.fillRect(12, yR - 7, w - 68, 14);
+    ctx.setLineDash(new Array(6, 3)); ctx.strokeStyle = '#ef4444';
+    ctx.beginPath(); ctx.moveTo(12, yR); ctx.lineTo(w - 56, yR); ctx.stroke(); ctx.setLineDash(new Array());
+    ctx.fillStyle = '#ef4444'; ctx.font = 'bold 10px sans-serif';
+    ctx.fillText('ZE RES ' + d.opt_zone_res, w - 54, yR + 3);
+  }
+  if(d.opt_zone_sup > 0){
+    const yS = toY(d.opt_zone_sup);
+    ctx.fillStyle = 'rgba(16, 185, 129, 0.14)';
+    ctx.fillRect(12, yS - 7, w - 68, 14);
+    ctx.setLineDash(new Array(6, 3)); ctx.strokeStyle = '#10b981';
+    ctx.beginPath(); ctx.moveTo(12, yS); ctx.lineTo(w - 56, yS); ctx.stroke(); ctx.setLineDash(new Array());
+    ctx.fillStyle = '#10b981'; ctx.font = 'bold 10px sans-serif';
+    ctx.fillText('ZE SUP ' + d.opt_zone_sup, w - 54, yS + 3);
+  }
+  if(d.zone_res > 0 || d.zone_sup > 0){
+    ctx.fillStyle = 'rgba(56, 189, 248, 0.95)'; ctx.font = 'bold 10px sans-serif';
+    ctx.fillText('ZonalEdge ' + d.index + ' Zones -> Res: ' + (d.zone_res || '--') + ' | Sup: ' + (d.zone_sup || '--'), 14, 13);
+  }
+"""
+HTML += """
   ctx.fillStyle = '#94a3b8'; ctx.font = 'bold 10px sans-serif';
   const stepLbl = Math.max(5, Math.round(140 / pxPerBar));
   for(let i=0;i<d.chart.length;i+=stepLbl) ctx.fillText(d.chart[i].t, toX(i)-12, h-6);
@@ -860,12 +946,10 @@ function draw(d){
     const cw = Math.max(3, Math.min(10, pxPerBar * 0.55));
     d.chart.forEach((p, i) => {
       const x = toX(i);
-      // CE Candle (Green/Teal)
       ctx.strokeStyle = '#10b981'; ctx.fillStyle = p.ce >= p.co ? '#10b981' : '#065f46';
       ctx.beginPath(); ctx.moveTo(x - cw*0.3, toY(p.ch)); ctx.lineTo(x - cw*0.3, toY(p.cl)); ctx.stroke();
       const cy1 = toY(Math.max(p.co, p.ce)), cy2 = toY(Math.min(p.co, p.ce));
       ctx.fillRect(x - cw*0.7, cy1, cw*0.8, Math.max(2, cy2 - cy1));
-      // PE Candle (Red/Crimson)
       ctx.strokeStyle = '#ef4444'; ctx.fillStyle = p.pe >= p.po ? '#ef4444' : '#7f1d1d';
       ctx.beginPath(); ctx.moveTo(x + cw*0.3, toY(p.ph)); ctx.lineTo(x + cw*0.3, toY(p.pl)); ctx.stroke();
       const py1 = toY(Math.max(p.po, p.pe)), py2 = toY(Math.min(p.po, p.pe));
@@ -879,19 +963,17 @@ function draw(d){
   const hLine = (v, c, lbl) => {
     if(!v) return;
     const y = toY(v);
-    ctx.setLineDash([4, 4]);
-    ctx.strokeStyle = c;
-    ctx.beginPath(); ctx.moveTo(12, y); ctx.lineTo(w - 56, y); ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.fillStyle = c;
-    ctx.fillText(lbl, w - 54, y + 3);
+    ctx.setLineDash(new Array(4, 4)); ctx.strokeStyle = c;
+    ctx.beginPath(); ctx.moveTo(12, y); ctx.lineTo(w - 56, y); ctx.stroke(); ctx.setLineDash(new Array());
+    ctx.fillStyle = c; ctx.fillText(lbl, w - 54, y + 3);
   };
   hLine(d.sig.ce_mid, '#34d399', 'CE '+d.sig.ce_mid);
   hLine(d.sig.pe_mid, '#f87171', 'PE '+d.sig.pe_mid);
   if(d.sig.dir !== 0 && d.sig.sl > 0){
     hLine(d.sig.sl, '#f59e0b', 'SL '+d.sig.sl);
   }
-  (d.sig.markers || []).forEach(m => {
+
+  (d.sig.markers || new Array()).forEach(m => {
     if(m.idx < 0 || m.idx >= d.chart.length) return;
     const x = toX(m.idx), y = toY(m.px);
     ctx.fillStyle = m.clr;
@@ -908,16 +990,67 @@ function draw(d){
 
   if(hoverIdx >= 0 && hoverIdx < d.chart.length){
     const hx = toX(hoverIdx);
-    ctx.setLineDash([2, 2]);
-    ctx.strokeStyle = '#38bdf8';
-    ctx.beginPath(); ctx.moveTo(hx, 8); ctx.lineTo(hx, h - 18); ctx.stroke();
-    ctx.setLineDash([]);
+    ctx.setLineDash(new Array(2, 2)); ctx.strokeStyle = '#38bdf8';
+    ctx.beginPath(); ctx.moveTo(hx, 8); ctx.lineTo(hx, h - 18); ctx.stroke(); ctx.setLineDash(new Array());
   }
 
+  if(showTs) drawTs(d);
   if(autoFollow && hoverIdx < 0) wrap.scrollLeft = wrap.scrollWidth;
 }
+"""
+HTML += """
+function drawTs(d){
+  const cv = document.getElementById('tsCv'), wrap = document.getElementById('scrollWrap');
+  if(!cv || !d.chart || d.chart.length < 2) return;
+  const w = Math.max(wrap.clientWidth - 16, d.chart.length * pxPerBar), h = 145, dpr = window.devicePixelRatio || 1;
+  cv.style.width = w + 'px'; cv.width = w * dpr; cv.height = h * dpr;
+  const ctx = cv.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0);
+  const toX = i => 12 + (i/(d.chart.length-1))*(w-68);
+  const toY = v => 14 + (1 - ((v + 100.0) / 200.0)) * (h - 28);
 
-const cvEl = document.getElementById('cv'), tipEl = document.getElementById('tip'), wrapEl = document.getElementById('scrollWrap');
+  const ref = (v, c, dash, lbl) => {
+    const y = toY(v);
+    ctx.setLineDash(dash); ctx.strokeStyle = c; ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.moveTo(12, y); ctx.lineTo(w - 56, y); ctx.stroke(); ctx.setLineDash(new Array());
+    ctx.fillStyle = c; ctx.font = 'bold 9px sans-serif'; ctx.fillText(lbl, w - 54, y + 3);
+  };
+  ref(100, '#64748b', new Array(2, 3), '+100');
+  ref(0,   '#94a3b8', new Array(4, 4), '0');
+  ref(-100,'#64748b', new Array(2, 3), '-100');
+
+  const tsLine = (k, c) => {
+    ctx.strokeStyle = c; ctx.lineWidth = 2; ctx.beginPath();
+    d.chart.forEach((p, i) => i ? ctx.lineTo(toX(i), toY(p[k] || 0)) : ctx.moveTo(toX(i), toY(p[k] || 0)));
+    ctx.stroke();
+  };
+  tsLine('ce_ts', '#38bdf8');
+  tsLine('pe_ts', '#f43f5e');
+
+  const y0 = toY(0);
+  ctx.font = 'bold 9px sans-serif';
+  for(let i = 1; i < d.chart.length; i++){
+    const prevC = d.chart[i-1].ce_ts || 0, curC = d.chart[i].ce_ts || 0;
+    const prevP = d.chart[i-1].pe_ts || 0, curP = d.chart[i].pe_ts || 0;
+    const x = toX(i);
+    if(prevC <= 0 && curC > 0){
+      ctx.fillStyle = '#00d291'; ctx.beginPath(); ctx.arc(x, y0, 4, 0, Math.PI*2); ctx.fill();
+      ctx.fillText('CE', x - 6, y0 - 7);
+    }
+    if(prevP <= 0 && curP > 0){
+      ctx.fillStyle = '#f54150'; ctx.beginPath(); ctx.arc(x, y0, 4, 0, Math.PI*2); ctx.fill();
+      ctx.fillText('PE', x - 6, y0 + 14);
+    }
+  }
+
+  if(hoverIdx >= 0 && hoverIdx < d.chart.length){
+    const hx = toX(hoverIdx);
+    ctx.setLineDash(new Array(2, 2)); ctx.strokeStyle = '#38bdf8';
+    ctx.beginPath(); ctx.moveTo(hx, 6); ctx.lineTo(hx, h - 6); ctx.stroke(); ctx.setLineDash(new Array());
+  }
+}
+"""
+HTML += """
+const cvEl = document.getElementById('cv'), tsCvEl = document.getElementById('tsCv'), tipEl = document.getElementById('tip'), wrapEl = document.getElementById('scrollWrap');
 wrapEl.addEventListener('scroll', () => {
   autoFollow = (wrapEl.scrollWidth - wrapEl.clientWidth - wrapEl.scrollLeft) < 80;
 });
@@ -930,31 +1063,36 @@ function handleHover(clientX, clientY){
   const frac = Math.min(1, Math.max(0, (relX - 12) / Math.max(1, w - 68)));
   hoverIdx = Math.round(frac * (latestData.chart.length - 1));
   const pt = latestData.chart[hoverIdx];
-  const mk = (latestData.sig.markers || []).find(m => Math.abs(m.idx - hoverIdx) <= 1);
-  let html = `<b>🕒 Time: ${pt.t} IST</b><br><span style="color:#10b981">CE: ₹${pt.ce}</span> | <span style="color:#ef4444">PE: ₹${pt.pe}</span>`;
+  const mk = (latestData.sig.markers || new Array()).find(m => Math.abs(m.idx - hoverIdx) <= 1);
+  let html = '<b>Time: ' + pt.t + ' IST</b><br><span style="color:#10b981">CE: Rs ' + pt.ce + '</span> | <span style="color:#ef4444">PE: Rs ' + pt.pe + '</span>';
+  html += '<br><span style="color:#38bdf8">CE TS: ' + pt.ce_ts + '</span> | <span style="color:#f43f5e">PE TS: ' + pt.pe_ts + '</span>';
   if(mk){
     const rPts = (mk.sl - mk.entry).toFixed(1);
-    html += `<br><span style="color:#38bdf8"><b>${mk.lbl}</b> (${mk.t})</span><br>Entry: <b>₹${mk.entry}</b> | SL: <b style="color:#f59e0b">₹${mk.sl} (${rPts}p)</b>`;
+    html += '<br><span style="color:#a855f7"><b>' + mk.lbl + '</b> (' + mk.t + ')</span><br>Entry: <b>Rs ' + mk.entry + '</b> | SL: <b style="color:#f59e0b">Rs ' + mk.sl + ' (' + rPts + 'p)</b>';
   } else if(latestData.sig.dir !== 0){
-    html += `<br>Entry: <b>₹${latestData.sig.entry}</b> | SL: <b style="color:#f59e0b">₹${latestData.sig.sl} (${latestData.sig.sl_pts}p)</b>`;
+    html += '<br>Entry: <b>Rs ' + latestData.sig.entry + '</b> | SL: <b style="color:#f59e0b">Rs ' + latestData.sig.sl + ' (' + latestData.sig.sl_pts + 'p)</b>';
   } else {
-    html += `<br>Entry: <b>--</b> | SL: <b>--</b>`;
+    html += '<br>Entry: <b>--</b> | SL: <b>--</b>';
   }
   tipEl.innerHTML = html;
   tipEl.style.display = 'block';
   tipEl.style.left = Math.min(window.innerWidth - 195, Math.max(8, clientX + 10)) + 'px';
-  tipEl.style.top = Math.max(8, clientY - 72) + 'px';
+  tipEl.style.top = Math.max(8, clientY - 82) + 'px';
   draw(latestData);
 }
-cvEl.addEventListener('mousemove', e => handleHover(e.clientX, e.clientY));
-cvEl.addEventListener('touchstart', e => { if(e.touches[0]) handleHover(e.touches[0].clientX, e.touches[0].clientY); }, {passive:true});
-cvEl.addEventListener('touchmove', e => { if(e.touches[0]) handleHover(e.touches[0].clientX, e.touches[0].clientY); }, {passive:true});
-cvEl.addEventListener('mouseleave', () => { hoverIdx = -1; tipEl.style.display = 'none'; if(latestData) draw(latestData); });
+new Array(cvEl, tsCvEl).forEach(el => {
+  el.addEventListener('mousemove', e => handleHover(e.clientX, e.clientY));
+  el.addEventListener('touchstart', e => { if(e.touches.item(0)) handleHover(e.touches.item(0).clientX, e.touches.item(0).clientY); }, {passive:true});
+  el.addEventListener('touchmove', e => { if(e.touches.item(0)) handleHover(e.touches.item(0).clientX, e.touches.item(0).clientY); }, {passive:true});
+  el.addEventListener('mouseleave', () => { hoverIdx = -1; tipEl.style.display = 'none'; if(latestData) draw(latestData); });
+});
+"""
+HTML += """
 async function poll(){
   try{
     const d = await (await fetch('/api/state')).json();
     document.getElementById('upd').innerText = d.last_update;
-    document.getElementById('spotTxt').innerText = `${d.index} ${d.spot.toFixed(2)}`;
+    document.getElementById('spotTxt').innerText = d.index + ' ' + d.spot.toFixed(2);
 
     const zs = document.getElementById('zoneStrip');
     if(d.zone_alert){
@@ -968,29 +1106,41 @@ async function poll(){
     document.getElementById('idx').value = d.index;
     document.getElementById('nLots').disabled = isSx;
     document.getElementById('sLots').disabled = !isSx;
+    document.getElementById('autoStChk').checked = Boolean(d.auto_strike);
+
+    isStopped = Boolean(d.stopped);
+    const ssBtn = document.getElementById('stopStartBtn');
+    if(isStopped){
+      ssBtn.innerText = 'START';
+      ssBtn.style.background = '#16a34a';
+    } else {
+      ssBtn.innerText = 'STOP';
+      ssBtn.style.background = '#dc2626';
+    }
 
     const rb = document.getElementById('rotBadge');
-    rb.innerText = `NEXT: ${d.next_prod || 'INTRA'} (${d.strike_trade_count || 0}/2)`;
+    rb.innerText = 'NEXT: ' + (d.next_prod || 'INTRA') + ' (' + (d.strike_trade_count || 0) + '/2)';
     rb.style.background = (d.next_prod === 'MARGIN') ? '#7e22ce' : '#0f766e';
-
+"""
+HTML += """
     autoOn = d.auto_trade; scalpOn = d.scalp_on;
     const ms = document.getElementById('modeStrip'), ml = document.getElementById('modeLabel');
     const ab = document.getElementById('autoBtn'), sb = document.getElementById('scalpBtn');
     if(autoOn){
       ms.style.background = '#065f46'; ms.style.color = '#ecfdf5';
-      ml.innerText = `🚨 LIVE TRADE MODE · REAL DHAN ORDERS (${isSx ? d.sensex_lots + ' S-Lot' : d.nifty_lots + ' N-Lot'})`;
-      ab.innerText = '🚨 LIVE: ON'; ab.style.background = '#16a34a';
-      document.getElementById('pnlTitle').innerText = 'LIVE NET P&L (PTS / ₹)';
+      ml.innerText = 'LIVE TRADE MODE - REAL DHAN ORDERS (' + (isSx ? d.sensex_lots + ' S-Lot' : d.nifty_lots + ' N-Lot') + ')';
+      ab.innerText = 'LIVE: ON'; ab.style.background = '#16a34a';
+      document.getElementById('pnlTitle').innerText = 'LIVE NET P&L (PTS / RS)';
       document.getElementById('ledgerTitle').innerText = 'LIVE TRADES & P&L LEDGER:';
     } else {
       ms.style.background = '#1e3a8a'; ms.style.color = '#dbeafe';
-      ml.innerText = `📝 PAPER TRADE MODE · SIMULATED P&L ONLY (NO REAL ORDERS)`;
-      ab.innerText = '📝 PAPER (GO LIVE)'; ab.style.background = '#334155';
-      document.getElementById('pnlTitle').innerText = 'PAPER NET P&L (PTS / ₹)';
+      ml.innerText = 'PAPER TRADE MODE - SIMULATED P&L ONLY (NO REAL ORDERS)';
+      ab.innerText = 'PAPER (GO LIVE)'; ab.style.background = '#334155';
+      document.getElementById('pnlTitle').innerText = 'PAPER NET P&L (PTS / RS)';
       document.getElementById('ledgerTitle').innerText = 'PAPER TRADES & P&L LEDGER:';
     }
 
-    sb.innerText = scalpOn ? `🎯 SCALP: ON (${d.scalp_pts}pt)` : '🎯 GAMMA/TREND: ON';
+    sb.innerText = scalpOn ? ('SCALP: ON (' + d.scalp_pts + 'pt)') : 'GAMMA/TREND: ON';
     sb.style.background = scalpOn ? '#059669' : '#7e22ce';
 
     const b = document.getElementById('banner');
@@ -1003,34 +1153,37 @@ async function poll(){
 
     const slEl = document.getElementById('slKpi');
     if(d.sig.dir !== 0){
-      slEl.innerText = `₹${d.sig.entry} / ₹${d.sig.sl} (${d.sig.sl_pts >= 0 ? '+' : ''}${d.sig.sl_pts}p)`;
+      slEl.innerText = 'Rs ' + d.sig.entry + ' / Rs ' + d.sig.sl + ' (' + (d.sig.sl_pts >= 0 ? '+' : '') + d.sig.sl_pts + 'p)';
       slEl.style.color = d.sig.sl_pts >= 0 ? '#10b981' : '#f59e0b';
     } else {
       slEl.innerText = 'NO OPEN TRADE';
       slEl.style.color = '#94a3b8';
     }
+"""
+HTML += """
     const p = d.pnl || {};
     const pk = document.getElementById('pnlKpi');
-    pk.innerText = `${(p.net_pts||0)>=0?'+':''}${(p.net_pts||0).toFixed(1)} pts (₹${p.net_rs||0})`;
+    pk.innerText = ((p.net_pts||0)>=0?'+':'') + (p.net_pts||0).toFixed(1) + ' pts (Rs ' + (p.net_rs||0) + ')';
     pk.style.color = (p.net_pts||0) >= 0 ? '#10b981' : '#ef4444';
-    document.getElementById('wlKpi').innerText = `${p.wins||0}W / ${p.losses||0}L · Open ₹${p.open_rs||0}`;
-    document.getElementById('ceKpi').innerText = `₹${d.ce_ltp.toFixed(2)} / ₹${d.sig.ce_mid.toFixed(2)}`;
-    document.getElementById('peKpi').innerText = `₹${d.pe_ltp.toFixed(2)} / ₹${d.sig.pe_mid.toFixed(2)}`;
+    document.getElementById('wlKpi').innerText = (p.wins||0) + 'W / ' + (p.losses||0) + 'L - Open Rs ' + (p.open_rs||0);
+    document.getElementById('ceKpi').innerText = 'Rs ' + d.ce_ltp.toFixed(2) + ' / Rs ' + d.sig.ce_mid.toFixed(2);
+    document.getElementById('peKpi').innerText = 'Rs ' + d.pe_ltp.toFixed(2) + ' / Rs ' + d.sig.pe_mid.toFixed(2);
 
     const es = document.getElementById('exp'), ss = document.getElementById('st');
-    if(d.expiries.length && es.options.length !== d.expiries.length) es.innerHTML = d.expiries.map(x=>`<option>${x}</option>`).join('');
+    if(d.expiries.length && es.options.length !== d.expiries.length) es.innerHTML = d.expiries.map(x=>'<option>'+x+'</option>').join('');
     if(d.selected_exp) es.value = d.selected_exp;
-    if(d.strikes.length && ss.options.length !== d.strikes.length) ss.innerHTML = d.strikes.map(x=>`<option>${x}</option>`).join('');
+    if(d.strikes.length && ss.options.length !== d.strikes.length) ss.innerHTML = d.strikes.map(x=>'<option>'+x+'</option>').join('');
     if(d.selected_strike) ss.value = String(d.selected_strike);
 
-    document.getElementById('pnlBody').innerHTML = (p.history||[]).map(t=>`<tr><td>${t.in_t}→${t.out_t}</td><td><b>${t.side}</b></td><td style="color:#f59e0b">₹${t.sl_px} (${t.sl_p}p)</td><td>₹${t.in_px}→₹${t.out_px}</td><td style="color:${t.pts>=0?'#10b981':'#ef4444'}"><b>${t.pts>=0?'+':''}${t.pts}</b></td><td style="color:${t.rs>=0?'#10b981':'#ef4444'}"><b>₹${t.rs}</b></td><td>${t.tag}</td></tr>`).join('');
-    document.getElementById('pills').innerHTML = (d.sig.pills||[]).map(x=>`<span class="pill" style="background:${x.clr}">${x.t} · ${x.txt}</span>`).join('');
-    document.getElementById('logs').innerHTML = (d.order_logs||[]).join('<br>');
+    document.getElementById('pnlBody').innerHTML = (p.history||new Array()).map(t=>'<tr><td>'+t.in_t+'->'+t.out_t+'</td><td><b>'+t.side+'</b></td><td style="color:#f59e0b">Rs '+t.sl_px+' ('+t.sl_p+'p)</td><td>Rs '+t.in_px+'->Rs '+t.out_px+'</td><td style="color:'+(t.pts>=0?'#10b981':'#ef4444')+'"><b>'+(t.pts>=0?'+':'')+t.pts+'</b></td><td style="color:'+(t.rs>=0?'#10b981':'#ef4444')+'"><b>Rs '+t.rs+'</b></td><td>'+t.tag+'</td></tr>').join('');
+    document.getElementById('pills').innerHTML = (d.sig.pills||new Array()).map(x=>'<span class="pill" style="background:'+x.clr+'">'+x.t+' - '+x.txt+'</span>').join('');
+    document.getElementById('logs').innerHTML = (d.order_logs||new Array()).join('<br>');
     draw(d);
   }catch(e){}
 }
+"""
 setInterval(poll, 1500);
-</script></body></html>"""
+HTML += '<' + '/script><' + '/body><' + '/html>'
 
 @app.route("/")
 def home():
